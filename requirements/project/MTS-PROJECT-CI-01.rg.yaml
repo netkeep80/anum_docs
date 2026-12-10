@@ -1,6 +1,6 @@
 format: repo-guard/requirement-v1
 id: MTS-PROJECT-CI-01
-normative: "Current and merged repository revisions must execute distinct reproducible current/FULL checks with pinned tools, exact test-tier membership and browser smoke verification. The CI workflow must reject missing current tests, non-deterministic documentation, and unintended widening of the externally consumable package surface; the blocking RepoGuard gate is pinned to accepted v6.0.1 and evaluates exact pull-request BASE/HEAD snapshots."
+normative: "Current and merged repository revisions must execute distinct reproducible current/FULL checks with pinned tools, exact test-tier membership and browser smoke verification. The CI workflow must reject missing current tests, non-deterministic documentation, and unintended widening of the externally consumable package surface; all active RepoGuard consumers use the same immutable accepted v6.3.0 release; the blocking gate evaluates exact pull-request BASE/HEAD snapshots, and CI checks byte and file-type parity of the tracked upstream skill delivery with the pinned runtime."
 lifecycle:
   accepted: true
   current: true
