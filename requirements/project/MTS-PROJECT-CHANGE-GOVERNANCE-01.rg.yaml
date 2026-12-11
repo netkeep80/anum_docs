@@ -1,10 +1,18 @@
 format: repo-guard/requirement-v1
 id: MTS-PROJECT-CHANGE-GOVERNANCE-01
-normative: "The repository must retain its declared license and contribution/change discipline, run branch hygiene, and enforce the blocking RepoGuard gate through exact immutable pull-request BASE/HEAD snapshots pinned to accepted RepoGuard v6.0.1. Governance is expressed through these typed current artifacts and executable checks, not through a central legacy path whitelist or duplicate policy file, and platform merge protection must not be weakened."
+normative: "The repository must retain its declared license and contribution/change discipline, run branch hygiene, and enforce the blocking RepoGuard gate through exact immutable pull-request BASE/HEAD snapshots pinned to accepted RepoGuard v6.3.0. The tracked upstream requirements engineering skill must be delivered from that same immutable release through its native sync-skill operation and used for requirements engineering without local edits or a competing methodology. Governance is expressed through these typed current artifacts and executable checks, not through a central legacy path whitelist or duplicate policy file, and platform merge protection must not be weakened."
 lifecycle:
   accepted: true
   current: true
 relations:
+  - predicates: [requires]
+    target:
+      kind: artifact
+      path: .agents/skills/repo-guard-requirements/SKILL.md
+  - predicates: [requires]
+    target:
+      kind: artifact
+      path: .agents/skills/repo-guard-requirements/references/examples.md
   - predicates: [requires]
     target:
       kind: artifact

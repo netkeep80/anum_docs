@@ -23,7 +23,7 @@ jobs:
       # RepoGuard v6 exact immutable consumer pin.
       - name: Run repo-guard
         id: repo_guard
-        uses: netkeep80/repo-guard@74db97791e6da8a75287164f0d0b41579108f114
+        uses: netkeep80/repo-guard@e6525dc4033f08e7c8b04f2a4695b529f6a0a2eb
         with:
           base: ${{ github.event.pull_request.base.sha }}
           head: ${{ github.event.pull_request.head.sha }}

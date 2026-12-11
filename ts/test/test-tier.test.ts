@@ -62,7 +62,7 @@ assert.equal(p7CandidateWitness.packageToolingEntrypoints, 4);
 assert.equal(p7CandidateWitness.lineageToolingDependencies, 13);
 assert.equal(p7CandidateWitness.publicationToolingDependencies, 28);
 assert.equal(p7CandidateWitness.transitiveSourceDependencies, 16);
-assert.equal(p7CandidateWitness.exactRelations, 553);
+assert.equal(p7CandidateWitness.exactRelations, 555);
 assert.equal(p7CandidateWitness.readerPreviewRuntimeYamlInputs, 43);
 assert.equal(p7CandidateWitness.readerPreviewPinnedTranscriptions, 2);
 assert.equal(p7CandidateWitness.readerPreviewLoaderModules, 23);
@@ -594,14 +594,14 @@ assert.throws(() => verifyProjectOwnership(s32Root, {
   [s32OwnerPath]: s32Owner.replace(s32Relation, ""),
 }), /missing implemented_by witness/, "S37 missing direct RepoGuard workflow ownership rejected");
 const s32Workflow = readFileSync(resolve(s32Root, s32WorkflowPath), "utf8");
-assert.ok(s32Workflow.includes("uses: netkeep80/repo-guard@74db97791e6da8a75287164f0d0b41579108f114"));
+assert.ok(s32Workflow.includes("uses: netkeep80/repo-guard@e6525dc4033f08e7c8b04f2a4695b529f6a0a2eb"));
 assert.ok(s32Workflow.includes("base: ${{ github.event.pull_request.base.sha }}"));
 assert.ok(s32Workflow.includes("head: ${{ github.event.pull_request.head.sha }}"));
 assert.ok(!s32Workflow.includes("mode: check-pr"));
 assert.ok(!s32Workflow.includes("enforcement: blocking"));
 assert.throws(() => verifyProjectOwnership(s32Root, {
   [s32WorkflowPath]: s32Workflow.replace(
-    "netkeep80/repo-guard@74db97791e6da8a75287164f0d0b41579108f114",
+    "netkeep80/repo-guard@e6525dc4033f08e7c8b04f2a4695b529f6a0a2eb",
     "netkeep80/repo-guard@" + "0".repeat(40),
   ),
 }), /S36 v6 blocking gate source\/pin\/exact-SHA contract changed/,
@@ -666,7 +666,7 @@ const s36DuplicateRepoGuard = s32Workflow.replace(
   "      - name: Publish repo-guard summary",
   "      - name: Duplicate repo-guard step\n" +
     "        id: repo_guard\n" +
-    "        uses: netkeep80/repo-guard@74db97791e6da8a75287164f0d0b41579108f114\n" +
+    "        uses: netkeep80/repo-guard@e6525dc4033f08e7c8b04f2a4695b529f6a0a2eb\n" +
     "        with:\n" +
     "          base: ${{ github.event.pull_request.base.sha }}\n" +
     "          head: ${{ github.event.pull_request.head.sha }}\n\n" +

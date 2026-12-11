@@ -373,7 +373,7 @@ export function verifyProjectOwnership(
   const s32GuardPath = ".github/workflows/repo-guard.yml";
   assertRelation("MTS-PROJECT-CHANGE-GOVERNANCE-01", s32GuardPath, "implemented_by");
   const s32GuardSource = read(s32GuardPath);
-  const s32GuardPin = "netkeep80/repo-guard@74db97791e6da8a75287164f0d0b41579108f114";
+  const s32GuardPin = "netkeep80/repo-guard@e6525dc4033f08e7c8b04f2a4695b529f6a0a2eb";
   const s32GuardDoc = parseDocument(s32GuardSource,
     { strict: true, uniqueKeys: true, merge: false });
   if (s32GuardDoc.errors.length || s32GuardDoc.warnings.length)
