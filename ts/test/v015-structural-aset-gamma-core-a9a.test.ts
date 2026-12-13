@@ -821,7 +821,7 @@ function ruleFormCheckResearch(): void {
   // Новые обозначения ролей не встречаются в исходном допуске (в этом
   // конечном примере это следует из выбора anchors[90..] после [0..64]).
   // Иначе подстановка могла бы преобразовать само свидетельство допуска.
-  const derived = (admission: LinkHandle, guard: boolean): readonly LinkHandle[] => {
+  const form = (admission: LinkHandle, guard: boolean) => {
     const rule = memory.poles(admission).end;
     verifyStructuralRuleAdmission(memory, theory, rule, admission);
     const r = readStructuralRule(memory, rule);
@@ -835,11 +835,14 @@ function ruleFormCheckResearch(): void {
     const fresh = old.map((_, i) => at(90 + i));
     const rename = old.map((role, i) => ({ role, value: fresh[i]! }));
     const p = instantiateV013StructuralTemplate(memory, body.start, rename);
-    return readExactSequence(memory, body.end).values.map((out, j) => {
-      const q = instantiateV013StructuralTemplate(memory, out, rename);
-      return memory.ensure(checkerTheory,
-        defineRule(memory, fresh, F(p, q), [witness(admission, j, p, q)]));
-    });
+    const images = readExactSequence(memory, body.end).values.map(out =>
+      instantiateV013StructuralTemplate(memory, out, rename));
+    return { fresh, p, images };
+  };
+  const derived = (admission: LinkHandle, guard: boolean): readonly LinkHandle[] => {
+    const { fresh, p, images } = form(admission, guard);
+    return images.map((q, j) => memory.ensure(checkerTheory,
+      defineRule(memory, fresh, F(p, q), [witness(admission, j, p, q)])));
   };
   // Одна и та же Γ для прямого преобразования и проверки. Входы и
   // ожидания задаёт тест; выбор совпадений и образование образов — Γ.
@@ -910,7 +913,60 @@ function ruleFormCheckResearch(): void {
   const naive = step(checkerTheory, derived(bad, false), F(p, unrelated));
   same(naive.matches, 1, "falsifier: naive paired form accepts unavailable source binding");
   setSame(naive.outputs, [witness(bad, 0, p, unrelated)], "falsifier exact witness");
-  console.log("MTS_R16_RULE_FORM_CHECK=PASS_SCOPED DIRECT_GAMMA=REUSED SUPPORTS=0/1/2 MISSING_ROLE_FALSIFIER=REPRODUCED NATIVE_DERIVATION=OPEN");
+  // Второй контрпример: инстанцирование PAIR(x,y) может вернуть START.
+  // Совместное структурное сопоставление образа не полно для всех форм.
+  const collapse = admit(defineRule(memory, [x, y], F(x, y), [memory.ensure(x, y)]));
+  const collapseInput = F(b.O, b.R);
+  const collapsed = step(theory, [collapse], collapseInput);
+  same(collapsed.matches, 1, "source pair construction is applicable");
+  setSame(collapsed.outputs, [b.O], "PAIR instantiation collapses to START");
+  same(step(checkerTheory, derived(collapse, true), F(collapseInput, b.O)).matches, 0,
+    "falsifier: paired pattern rejects a valid collapsed image");
+
+  // Вместо сопоставления образа — его образование той же Γ и тождество.
+  // Все три фазы имеют разные обычные структурные координаты.
+  const askTag = at(5), compareTag = at(6), acceptedTag = at(7);
+  const claim = at(100), wRole = at(101), eRole = at(102);
+  const compareAdmission = memory.ensure(checkerTheory, defineRule(memory,
+    [wRole, eRole], F(compareTag, F(wRole, F(eRole, eRole))), [F(acceptedTag, wRole)]));
+  const replayDerived = (admission: LinkHandle): readonly LinkHandle[] => {
+    const { fresh, p, images } = form(admission, true);
+    return images.map((q, j) => memory.ensure(checkerTheory, defineRule(memory,
+      [...fresh, claim], F(askTag, F(p, claim)),
+      [F(compareTag, F(witness(admission, j, p, q), F(claim, q)))])));
+  };
+  // Два действительных шага одного состояния Γ; драйвер лишь наблюдает.
+  // Неуспешные ветви остаются без совпадения, но не становятся основаниями.
+  const replayCheck = (source: readonly LinkHandle[], p: LinkHandle, q: LinkHandle,
+    expected: readonly LinkHandle[], planned: number): void => {
+    const allowed = [...source.flatMap(replayDerived), compareAdmission];
+    const env = memory.ensure(b.C, checkerTheory);
+    const truth = memory.ensure(question, F(askTag, F(p, q)));
+    const ctx = defineContext(memory, env, truth);
+    const start = aset([env, truth, ctx, memory.ensure(env, ctx), ...allowed]);
+    same(activeMemberships(memory, start).length, 1, "replay starts at request");
+    const first = gammaStructuralAset(memory, start);
+    same(first.rawRuleMatches, planned, "all available image positions instantiated");
+    const second = gammaStructuralAset(memory, first.after);
+    same(second.rawRuleMatches, expected.length, "ordinary equality by shared role");
+    const final = gammaStructuralAset(memory, second.after);
+    same(final.rawRuleMatches, 0, "bounded replay reaches quiescence");
+    const supports = currentTruths(memory, final.after)
+      .map(t => memory.poles(t).end)
+      .filter(v => memory.poles(memory.poles(v).start).start === acceptedTag)
+      .map(v => memory.poles(memory.poles(v).end).end);
+    setSame(supports, expected, "exact accepted witnesses after native replay");
+    setSame(structuralTheorySnapshot(memory, final.after, checkerTheory).map(v => v.admission),
+      allowed, "replay preserves protected admissions");
+  };
+  replayCheck([one, two], p, q, [witness(one, 0, p, q), witness(two, 0, p, q)], 3);
+  replayCheck([one, two], p, other, [witness(two, 1, p, other)], 3);
+  replayCheck([one, two], p, unrelated, [], 3);
+  replayCheck([one, two], F(cur(S, A, B), cur(S, D, C)), q, [], 0);
+  replayCheck([repeated], p, q, [witness(repeated, 0, p, q), witness(repeated, 1, p, q)], 2);
+  replayCheck([collapse], collapseInput, b.O, [witness(collapse, 0, collapseInput, b.O)], 1);
+  replayCheck([collapse], collapseInput, b.C, [], 1);
+  console.log("MTS_R16_RULE_FORM_CHECK=PASS_SCOPED DIRECT_GAMMA=REUSED SUPPORTS=0/1/2 MISSING_ROLE_FALSIFIER=REPRODUCED INCIDENCE_COLLAPSE_FALSIFIER=REPRODUCED REPLAY_EQUALITY=PASS NATIVE_DERIVATION=OPEN");
 }
 
 ruleFormCheckResearch();
