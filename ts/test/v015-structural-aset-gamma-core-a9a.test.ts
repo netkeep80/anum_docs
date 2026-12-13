@@ -1409,6 +1409,162 @@ function ruleFormCheckResearch(): void {
     " INDEPENDENT_VIEW_MUTATION_FALSIFIER=REPRODUCED"+
     " FORGED_START_FALSIFIER=REPRODUCED DYNAMIC_MEMBERSHIP=OPEN");
 
+
+  // R5: all comparison/decoder roles derived by Gamma from the selected
+  // bundle. A common base also contains the fixed structural coordinates
+  // of the comparison/decoder, to exclude capture of those constants.
+  // This does not generate names or add a primitive to MTS.
+  const r5Meta = F(at(36),at(37)), r5Env = pair(b.C,r5Meta);
+  const basis5 = (bundle: LinkHandle) => F(bundle,F(decodeTag,resultTag));
+  const roles5 = (bundle: LinkHandle) => {
+    const values: LinkHandle[]=[];
+    let v=basis5(bundle);
+    for(let i=0;i<6;i+=1){v=startClose(v);values.push(v);}
+    return values as [LinkHandle,LinkHandle,LinkHandle,LinkHandle,LinkHandle,LinkHandle];
+  };
+  const [i5,j5,b5,q5,r5,a5]=roles5(bd);
+  const common5 = [
+    defineRule(memory,[i5,j5,b5,q5],
+      endClose(F(F(i5,j5),F(b5,pair(q5,q5)))),[decode(b5,i5,j5,bd)]),
+    defineRule(memory,[i5,j5,b5],
+      endClose(F(F(i5,j5),F(b5,b.R))),[decode(b5,i5,j5,bd)]),
+    defineRule(memory,[b5,i5,j5,r5,a5],
+      decode(b5,startClose(i5),j5,cell4(r5,a5)),[decode(b5,i5,j5,r5)]),
+    defineRule(memory,[b5,j5,r5,a5],
+      decode(b5,b5,j5,cell4(r5,a5)),[result4(a5,j5)]),
+  ];
+  const init5 = defineRule(memory,[bd],F(chkInit,bd),[
+    ...common5,bundleWalk(bd,endClose(bd),startClose(bd),endClose(bd)),
+  ]);
+  const r5Rules=r4Rules.map((rule,i)=>i===3?init5:rule);
+  const r5Admissions=r5Rules.map(rule=>pair(r5Meta,rule));
+  // Separate immutable selections share one ordinary Link carrier. The
+  // actual source admission is transported to a bundle-qualified theory;
+  // the checker still returns the exact ORIGINAL admission as evidence.
+  const selectedSource5=(bundle:LinkHandle)=>F(theory,bundle);
+  const selectedChecker5=(bundle:LinkHandle)=>F(r4Checker,bundle);
+  const initial5=aset([...r5Admissions,r5Env]);
+  const publish5=(state:AsetState,bundle:LinkHandle)=>{
+    const members=new Set(state.members);
+    assert(structuralTheorySnapshot(memory,state,selectedSource5(bundle)).length===0,
+      "R5 new selected source has no earlier admissions");
+    same(structuralTheorySnapshot(memory,state,selectedChecker5(bundle)).length,0,
+      "R5 new selected checker has no earlier admissions");
+    members.add(bundle);
+    activate(members,r5Env,selectedSource5(bundle),F(srcInit,bundle));
+    activate(members,r5Env,selectedChecker5(bundle),F(chkInit,bundle));
+    return exhaust(aset(members));
+  };
+  const assertViews5=(state:AsetState,bundle:LinkHandle,source:readonly LinkHandle[])=>{
+    setSame(structuralTheorySnapshot(memory,state,selectedSource5(bundle)).map(v=>v.rule),
+      source.map(a=>memory.poles(a).end),"R5 exact source rule projection");
+    const checks=structuralTheorySnapshot(memory,state,selectedChecker5(bundle));
+    const before=memory.linkCount;
+    const [ii,jj,bb,qq,rrr,aa]=roles5(bundle);
+    same(memory.linkCount,before,"R5 fresh role coordinates were formed by Gamma");
+    const expectedRoles=[
+      [ii,jj,bb,qq],[ii,jj,bb],[bb,ii,jj,rrr,aa],[bb,jj,rrr,aa],
+    ];
+    for(const wanted of expectedRoles){
+      same(checks.filter(c=>c.roles.length===wanted.length&&
+        c.roles.every((v,i)=>v===wanted[i])).length,1,"R5 exact generated common dictionary");
+    }
+    const imageCount=source.reduce((n,a)=>{
+      const rule=readStructuralRule(memory,memory.poles(a).end);
+      return n+readExactSequence(memory,memory.poles(rule.body).end).values.length;
+    },0);
+    same(checks.length,4+imageCount,"R5 exact generated checker count");
+  };
+  const query5=(state:AsetState,bundle:LinkHandle,input:LinkHandle,output:LinkHandle)=>{
+    const members=new Set(state.members);
+    const key=F(bundle,F(input,output));
+    activate(members,pair(b.C,selectedChecker5(bundle)),key,nativeRequest(input,output));
+    const final=exhaust(aset(members));
+    const out:LinkHandle[]=[];
+    for(const item of activeMemberships(memory,final).filter(v=>v.theory===selectedChecker5(bundle))){
+      const t=memory.poles(item.truth);
+      if(t.start!==key)continue;
+      const x=memory.poles(t.end),l=memory.poles(x.start),h=memory.poles(x.end);
+      if(l.end!==x.start||l.start!==resultTag||h.start!==x.end)continue;
+      out.push(h.end);
+    }
+    return {final,out};
+  };
+  const want5=(output:LinkHandle,expected:readonly (readonly [LinkHandle,number])[])=>
+    expected.map(([a,j])=>F(a,relativePosition(output,j)));
+  // A real R4 capture: one of its fixed comparator roles occurs as a
+  // constant in the selected bundle. Substitution can corrupt the source
+  // sequence that its decoder receives. R5 must preserve the exact Link.
+  const capture5=admit(defineRule(memory,[],ci,[B]));
+  const captureBundle=materializeExactSequence(memory,[capture5]);
+  const oldCapture=observe4(loadBundle(captureBundle),captureBundle,ci,B);
+  assert(!oldCapture.includes(F(capture5,B)),"R5 R4 fixed-role capture falsifier");
+  let cases5=0;
+  const case5=(list:readonly LinkHandle[],input:LinkHandle,output:LinkHandle,
+    expected:readonly (readonly [LinkHandle,number])[])=>{
+    const bundle=materializeExactSequence(memory,list);
+    const state=publish5(initial5,bundle);
+    assertViews5(state,bundle,list);
+    setSame(query5(state,bundle,input,output).out,want5(output,expected),
+      "R5 native exact support");
+    cases5+=1;
+  };
+  case5([],p,q,[]);
+  case5([capture5],ci,B,[[capture5,0]]);
+  // Each previous fixed role may be ordinary source data.
+  for(const value of [ci,cj,cb,cq,cr,ca]){
+    const a=admit(defineRule(memory,[],value,[B]));
+    case5([a],value,B,[[a,0]]);
+    case5([a],value,C,[]);
+  }
+  // All previous fixed role coordinates as source data in one bundle.
+  const allFixed=[ci,cj,cb,cq,cr,ca].map(v=>admit(defineRule(memory,[],v,[B])));
+  case5(allFixed,ci,B,[[allFixed[0]!,0]]);
+  case5([one,two],p,q,[[one,0],[two,1]]);
+  case5([two,one],p,q,[[one,0],[two,1]]);
+  case5([repeated],p,q,[[repeated,0],[repeated,1]]);
+  case5([collapse],collapseInput,b.O,[[collapse,0]]);
+  case5([topRole],b.R,b.R,[[topRole,0]]);
+  case5([bad,missingWrapper],p,unrelated,[]);
+  case5([rootRole],F(A,A),A,[[rootRole,0]]);
+  case5([imageWrapperRole],F(A,A),b.R,[[imageWrapperRole,0]]);
+  case5([empty,long,rootEnd],fixed,b.C,[[long,2],[rootEnd,0]]);
+  same(cases5,24,"R5 cases executed");
+
+  // Coexistence/selection experiment, not an atomic mutable alias.
+  // Publish a second immutable source/checker pair without erasing or
+  // mutating the first one; then query both selected theories.
+  const oldBundle=materializeExactSequence(memory,[one,two]);
+  const newBundle=materializeExactSequence(memory,[one,hidden]);
+  const oldState=publish5(initial5,oldBundle);
+  const oldQuery=query5(oldState,oldBundle,p,q);
+  setSame(oldQuery.out,want5(q,[[one,0],[two,1]]),"R5 old selection");
+  const both=publish5(oldQuery.final,newBundle);
+  assertViews5(both,oldBundle,[one,two]);
+  assertViews5(both,newBundle,[one,hidden]);
+  const newQuery=query5(both,newBundle,p,q);
+  setSame(newQuery.out,want5(q,[[one,0],[hidden,1],[hidden,2]]),"R5 new selection");
+  setSame(query5(newQuery.final,oldBundle,p,q).out,oldQuery.out,
+    "R5 retained old selection is still coherent");
+  setSame(query5(newQuery.final,newBundle,p,other).out,[],
+    "R5 removed source cannot justify result in new selection");
+  setSame(query5(newQuery.final,oldBundle,p,other).out,want5(other,[[two,0]]),
+    "R5 removed source still justifies historical result");
+
+  // A native scope selection is still part of the protected start:
+  // a forged key naming B2 in the execution environment for B1 must not
+  // be confused with an authorized B2 proof, even if an output exists.
+  const wrongMembers=new Set(both.members);
+  const wrongKey=F(newBundle,F(p,other));
+  activate(wrongMembers,pair(b.C,selectedChecker5(oldBundle)),wrongKey,nativeRequest(p,other));
+  const wrong=exhaust(aset(wrongMembers));
+  assert(currentTruths(memory,wrong).includes(pair(wrongKey,result4(two,other))),
+    "R5 falsifier: mismatched query key and execution context");
+  console.log("MTS_R16_BUNDLE_SELECTION=PASS_SCOPED CASES="+cases5+
+    " R4_FIXED_ROLE_CAPTURE=REPRODUCED NATIVE_FRESH_COMPARISON_ROLES=6"+
+    " OLD_NEW_SELECTION_COEXIST=PASS EXACT_SCOPE_KEY_FALSIFIER=REPRODUCED"+
+    " MUTABLE_SELECTION_PUBLICATION=OPEN");
+
 }
 
 ruleFormCheckResearch();
