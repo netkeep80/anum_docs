@@ -1,3 +1,9 @@
+import { materializeNativeSyntaxGrammar } from "../src/native-syntax-grammar.js";
+import { compileV015DirectFormalSourceAnet } from "../src/v015-direct-formal-source.js";
+import { compileV015DirectJsonSourceAnet } from "../src/v015-direct-json-source.js";
+import { denoteV015ResolvedSourceAnet, materializeV015SourceAnetProfile } from "../src/v015-source-anet.js";
+import { materializeV015ContextualNamePath } from "../src/v015-link-definition.js";
+import { materializeV012StringAnum } from "../src/v012-string-anum.js";
 
 import {
   ExactSequenceError,
@@ -769,3 +775,895 @@ function main(): void {
 }
 
 main();
+
+// #1912/#2003: исследовательский пример v0.16, не новая норма v0.15.
+// Проверяем существующие J0/S1/S2 и объединение образов на совместной форме.
+// Построение производной формы здесь выполняет только испытательная оснастка.
+// Оно НЕ является реализацией нативного получения формы произвольной DR.
+function ruleFormCheckResearch(): void {
+  const memory = new Memory();
+  const b = ensureRootBasis(memory);
+  const F = (x: LinkHandle, y: LinkHandle): LinkHandle =>
+    memory.ensure(memory.ensureEndSelfClosed(x), memory.ensureStartSelfClosed(y));
+  let seed = memory.ensure(b.U, b.L);
+  const anchors: LinkHandle[] = [];
+  for (let i = 0; i < 110; i += 1) {
+    seed = memory.ensure(seed, i % 2 === 0 ? b.O : b.C);
+    anchors.push(seed);
+  }
+  const at = (i: number): LinkHandle => {
+    const value = anchors[i];
+    assert(value !== undefined, "research anchor");
+    return value;
+  };
+  const theory = F(at(0), at(1));
+  const checkerTheory = F(at(2), at(3));
+  const question = at(4);
+  const [s, x, y, z, extra] = [60, 61, 62, 63, 64].map(at) as
+    [LinkHandle, LinkHandle, LinkHandle, LinkHandle, LinkHandle];
+  const roles = [s, x, y, z];
+  const cur = (scope: LinkHandle, a: LinkHandle, c: LinkHandle): LinkHandle =>
+    F(scope, F(a, c));
+  const premise = F(cur(s, x, y), cur(s, y, z));
+  const image = cur(s, x, z);
+  const side = cur(s, z, x);
+  const badImage = cur(s, x, extra);
+  const admit = (rule: LinkHandle): LinkHandle => memory.ensure(theory, rule);
+  const one = admit(defineRule(memory, roles, premise, [image]));
+  const two = admit(defineRule(memory, [...roles].reverse(), premise, [image, side]));
+  // Физическое наличие не равно допуску.
+  const hidden = admit(defineRule(memory, roles, premise, [image, image, side]));
+  const repeated = admit(defineRule(memory, roles, premise, [image, image]));
+  const bad = admit(defineRule(memory, [...roles, extra], premise, [badImage]));
+  const slot = (j: number): LinkHandle => {
+    let v = b.R;
+    for (let i = 0; i < j; i += 1) v = memory.ensureStartSelfClosed(v);
+    return v;
+  };
+  const witness = (admission: LinkHandle, j: number, p: LinkHandle, q: LinkHandle): LinkHandle =>
+    F(admission, F(slot(j), F(p, q)));
+
+  // Прочитать исходную форму, а не задавать второй предметный закон.
+  // Новые обозначения ролей не встречаются в исходном допуске (в этом
+  // конечном примере это следует из выбора anchors[90..] после [0..64]).
+  // Иначе подстановка могла бы преобразовать само свидетельство допуска.
+  const form = (admission: LinkHandle, guard: boolean) => {
+    const rule = memory.poles(admission).end;
+    verifyStructuralRuleAdmission(memory, theory, rule, admission);
+    const r = readStructuralRule(memory, rule);
+    const old = readStructuralRoleDictionary(memory, r.roleDictionary).roles;
+    const body = memory.poles(r.body);
+    if (guard) {
+      // Самосопоставление проверяет доступность всех объявленных ролей
+      // именно из исходной формы, прежде чем добавить форму результата.
+      unifyStructuralRuleTemplate(memory, body.start, body.start, old);
+    }
+    const fresh = old.map((_, i) => at(90 + i));
+    const rename = old.map((role, i) => ({ role, value: fresh[i]! }));
+    const p = instantiateV013StructuralTemplate(memory, body.start, rename);
+    const images = readExactSequence(memory, body.end).values.map(out =>
+      instantiateV013StructuralTemplate(memory, out, rename));
+    return { fresh, p, images };
+  };
+  const derived = (admission: LinkHandle, guard: boolean): readonly LinkHandle[] => {
+    const { fresh, p, images } = form(admission, guard);
+    return images.map((q, j) => memory.ensure(checkerTheory,
+      defineRule(memory, fresh, F(p, q), [witness(admission, j, p, q)])));
+  };
+  // Одна и та же Γ для прямого преобразования и проверки. Входы и
+  // ожидания задаёт тест; выбор совпадений и образование образов — Γ.
+  const step = (t: LinkHandle, allowed: readonly LinkHandle[], input: LinkHandle) => {
+    const env = memory.ensure(b.C, t);
+    const truth = memory.ensure(question, input);
+    const ctx = defineContext(memory, env, truth);
+    const state = aset([env, truth, ctx, memory.ensure(env, ctx), ...allowed]);
+    same(activeMemberships(memory, state).length, 1, "research one active context");
+    const result = gammaStructuralAset(memory, state);
+    const outputs = result.rawRuleMatches === 0 ? [] :
+      currentTruths(memory, result.after).map(v => {
+        const p = memory.poles(v);
+        same(p.start, question, "research question preserved");
+        return p.end;
+      });
+    if (result.rawRuleMatches === 0)
+      setSame(currentTruths(memory, result.after), [truth], "no match preserves question");
+    const before = structuralTheorySnapshot(memory, state, t).map(v => v.admission);
+    const after = structuralTheorySnapshot(memory, result.after, t).map(v => v.admission);
+    setSame(after, before, "research protected admission set preserved");
+    return { matches: result.rawRuleMatches, outputs };
+  };
+  const S = at(10), A = at(11), B = at(12), C = at(13), D = at(14), T = at(15);
+  const p = F(cur(S, A, B), cur(S, B, C));
+  const q = cur(S, A, C), other = cur(S, C, A), unrelated = cur(S, A, D);
+  const direct = step(theory, [one, two], p);
+  same(direct.matches, 2, "two different source rules");
+  setSame(direct.outputs, [q, other], "same output is deduplicated");
+  const check = [...derived(one, true), ...derived(two, true)];
+  const verified = step(checkerTheory, check, F(p, q));
+  same(verified.matches, 2, "two supports before projection");
+  setSame(verified.outputs, [witness(one, 0, p, q), witness(two, 0, p, q)],
+    "source admissions remain distinct and unchanged");
+  same(step(checkerTheory, [...check, ...check].reverse(), F(p, q)).matches, 2,
+    "repeated same admission does not create another support");
+  const unique = step(checkerTheory, check, F(p, other));
+  same(unique.matches, 1, "one support for second image");
+  setSame(unique.outputs, [witness(two, 1, p, other)], "exact image position");
+  assert(memory.poles(hidden).start === theory, "unadmitted rule exists physically");
+  for (const [label, input] of [
+    ["unsupported output", F(p, unrelated)],
+    ["wrong result scope", F(p, cur(T, A, C))],
+    ["inconsistent shared role", F(F(cur(S, A, B), cur(S, D, C)), q)],
+    ["inconsistent scope", F(F(cur(S, A, B), cur(T, B, C)), q)],
+    ["reversed premises", F(F(cur(S, B, C), cur(S, A, B)), q)],
+  ] as const) {
+    same(step(checkerTheory, check, input).matches, 0, label);
+  }
+  // Позиции различаются только в профиле, где существенен ExactSequence.
+  const repeatedDirect = step(theory, [repeated], p);
+  setSame(repeatedDirect.outputs, [q], "two equal images give one Link");
+  const repeatedCheck = step(checkerTheory, derived(repeated, true), F(p, q));
+  setSame(repeatedCheck.outputs, [witness(repeated, 0, p, q), witness(repeated, 1, p, q)],
+    "two exact image positions survive if position is observed");
+
+  // Контрпример к безусловному переносу: добавление результата к форме
+  // не должно разрешать роль, которую Γ не может определить из P.
+  same(step(theory, [bad], p).matches, 0, "source missing-role-binding");
+  let blocked = false;
+  try {
+    derived(bad, true);
+  } catch (error) {
+    if (!(error instanceof StructuralRuleError) || error.code !== "missing-role-binding") throw error;
+    blocked = true;
+  }
+  assert(blocked, "guard rejects role visible only in output");
+  const naive = step(checkerTheory, derived(bad, false), F(p, unrelated));
+  same(naive.matches, 1, "falsifier: naive paired form accepts unavailable source binding");
+  setSame(naive.outputs, [witness(bad, 0, p, unrelated)], "falsifier exact witness");
+  // Второй контрпример: инстанцирование PAIR(x,y) может вернуть START.
+  // Совместное структурное сопоставление образа не полно для всех форм.
+  const collapse = admit(defineRule(memory, [x, y], F(x, y), [memory.ensure(x, y)]));
+  const collapseInput = F(b.O, b.R);
+  const collapsed = step(theory, [collapse], collapseInput);
+  same(collapsed.matches, 1, "source pair construction is applicable");
+  setSame(collapsed.outputs, [b.O], "PAIR instantiation collapses to START");
+  same(step(checkerTheory, derived(collapse, true), F(collapseInput, b.O)).matches, 0,
+    "falsifier: paired pattern rejects a valid collapsed image");
+
+  // Вместо сопоставления образа — его образование той же Γ и тождество.
+  // Все три фазы имеют разные обычные структурные координаты.
+  const askTag = at(5), compareTag = at(6), acceptedTag = at(7);
+  const claim = at(100), wRole = at(101), eRole = at(102);
+  const compareAdmission = memory.ensure(checkerTheory, defineRule(memory,
+    [wRole, eRole], F(compareTag, F(wRole, F(eRole, eRole))), [F(acceptedTag, wRole)]));
+  const replayDerived = (admission: LinkHandle): readonly LinkHandle[] => {
+    const { fresh, p, images } = form(admission, true);
+    return images.map((q, j) => memory.ensure(checkerTheory, defineRule(memory,
+      [...fresh, claim], F(askTag, F(p, claim)),
+      [F(compareTag, F(witness(admission, j, p, q), F(claim, q)))])));
+  };
+  // Два действительных шага одного состояния Γ; драйвер лишь наблюдает.
+  // Неуспешные ветви остаются без совпадения, но не становятся основаниями.
+  const replayCheck = (source: readonly LinkHandle[], p: LinkHandle, q: LinkHandle,
+    expected: readonly LinkHandle[], planned: number): void => {
+    const allowed = [...source.flatMap(replayDerived), compareAdmission];
+    const env = memory.ensure(b.C, checkerTheory);
+    const truth = memory.ensure(question, F(askTag, F(p, q)));
+    const ctx = defineContext(memory, env, truth);
+    const start = aset([env, truth, ctx, memory.ensure(env, ctx), ...allowed]);
+    same(activeMemberships(memory, start).length, 1, "replay starts at request");
+    const first = gammaStructuralAset(memory, start);
+    same(first.rawRuleMatches, planned, "all available image positions instantiated");
+    const second = gammaStructuralAset(memory, first.after);
+    same(second.rawRuleMatches, expected.length, "ordinary equality by shared role");
+    const final = gammaStructuralAset(memory, second.after);
+    same(final.rawRuleMatches, 0, "bounded replay reaches quiescence");
+    const supports = currentTruths(memory, final.after)
+      .map(t => memory.poles(t).end)
+      .filter(v => memory.poles(memory.poles(v).start).start === acceptedTag)
+      .map(v => memory.poles(memory.poles(v).end).end);
+    setSame(supports, expected, "exact accepted witnesses after native replay");
+    setSame(structuralTheorySnapshot(memory, final.after, checkerTheory).map(v => v.admission),
+      allowed, "replay preserves protected admissions");
+  };
+  replayCheck([one, two], p, q, [witness(one, 0, p, q), witness(two, 0, p, q)], 3);
+  replayCheck([one, two], p, other, [witness(two, 1, p, other)], 3);
+  replayCheck([one, two], p, unrelated, [], 3);
+  replayCheck([one, two], F(cur(S, A, B), cur(S, D, C)), q, [], 0);
+  replayCheck([repeated], p, q, [witness(repeated, 0, p, q), witness(repeated, 1, p, q)], 2);
+  replayCheck([collapse], collapseInput, b.O, [witness(collapse, 0, collapseInput, b.O)], 1);
+  replayCheck([collapse], collapseInput, b.C, [], 1);
+  console.log("MTS_R16_RULE_FORM_CHECK=PASS_SCOPED DIRECT_GAMMA=REUSED SUPPORTS=0/1/2 MISSING_ROLE_FALSIFIER=REPRODUCED INCIDENCE_COLLAPSE_FALSIFIER=REPRODUCED REPLAY_EQUALITY=PASS NATIVE_DERIVATION=OPEN");
+
+  // R3: native generation from the original admitted structural Rule.
+  // Source coordinates are protected launch data; no per-Rule host builder.
+  // This is a finite Grounded profile with regular admission/Rule/body shells,
+  // not native enumeration of an arbitrary Theory or transport of arbitrary DR.
+  for (let i = 110; i < 120; i += 1) {
+    seed = memory.ensure(seed, i % 2 === 0 ? b.O : b.C);
+    anchors.push(seed);
+  }
+  const startClose = (v: LinkHandle) => memory.ensureStartSelfClosed(v);
+  const endClose = (v: LinkHandle) => memory.ensureEndSelfClosed(v);
+  const pair = (a: LinkHandle, c: LinkHandle) => memory.ensure(a, c);
+  const metaTheory = F(at(16), at(17));
+  const domainTag = at(18), initTag = at(19), walkTag = at(20), doneTag = at(21);
+  const [gd, gp, gs, gpad, gclaim, gpos, gprev, gvalue, gfree] =
+    [110, 111, 112, 113, 114, 115, 116, 117, 118].map(at) as
+    [LinkHandle, LinkHandle, LinkHandle, LinkHandle, LinkHandle,
+      LinkHandle, LinkHandle, LinkHandle, LinkHandle];
+  const checkerFor = (admission: LinkHandle) => F(domainTag, admission);
+  const relativePosition = (value: LinkHandle, j: number): LinkHandle => {
+    let v = value;
+    for (let i = 0; i < j; i += 1) v = startClose(v);
+    return v;
+  };
+
+  // No reserved source-role names. START(admission) and END(admission)
+  // are strictly above the finite recursive source closure. They become
+  // two opaque roles, not names generated by a second naming operation.
+  // Every added template node of request/pending contains one of them.
+  // The actual request uses F(p,q) as inert padding: its structural height
+  // is above p,q, so both enclosing ordinary pairs remain regular.
+  const nativeRequest = (p: LinkHandle, q: LinkHandle) =>
+    startClose(pair(p, pair(F(p, q), q)));
+  const accepted = (position: LinkHandle) => F(position, position);
+  const cp = at(103), cv = at(104);
+  const compareRegular = defineRule(memory, [cp, cv],
+    endClose(F(cp, pair(cv, cv))), [accepted(cp)]);
+  // Equal poles form a regular pair except for ROOT, handled explicitly.
+  const compareRoot = defineRule(memory, [cp],
+    endClose(F(cp, b.R)), [accepted(cp)]);
+
+  const walk = (d: LinkHandle, p: LinkHandle, seq: LinkHandle,
+    pad: LinkHandle, claimed: LinkHandle, pos: LinkHandle) =>
+    F(walkTag, F(d, F(p, F(seq, F(pad, F(claimed, pos))))));
+  const checkerTemplate = (d: LinkHandle, p: LinkHandle, image: LinkHandle,
+    pad: LinkHandle, claimed: LinkHandle, pos: LinkHandle): LinkHandle => {
+    const extended = startClose(pair(startClose(pair(d, pad)), claimed));
+    const dictionary = startClose(extended);
+    const input = startClose(pair(p, pair(pad, claimed)));
+    const pending = endClose(F(pos, pair(claimed, image)));
+    return pair(dictionary, pair(input, materializeExactSequence(memory, [pending])));
+  };
+  // The helper above builds ONE symbolic meta-template, not a checker for
+  // any actual source Rule. Only Gamma substitutes the bound source fields.
+  const sourcePattern = pair(theory, pair(startClose(gd), pair(gp, gs)));
+  const metaInit = defineRule(memory, [gd, gp, gs], F(initTag, sourcePattern), [
+    compareRegular, compareRoot,
+    walk(gd, gp, gs, endClose(sourcePattern), startClose(sourcePattern),
+      startClose(sourcePattern)),
+  ]);
+  const metaDone = defineRule(memory, [gd, gp, gpad, gclaim, gpos],
+    walk(gd, gp, b.R, gpad, gclaim, gpos), [F(doneTag, gpos)]);
+  // ExactSequence Cell(prev,q)=START(prev->q).
+  // Its payload may be ROOT, START, END or a regular PAIR. These are
+  // disjoint structural alternatives, not an external sequence decoder.
+  const emit = (roles: readonly LinkHandle[], cell: LinkHandle,
+    prev: LinkHandle, image: LinkHandle) => defineRule(memory,
+    [gd, gp, gpad, gclaim, gpos, ...roles],
+    walk(gd, gp, cell, gpad, gclaim, gpos), [
+      checkerTemplate(gd, gp, image, gpad, gclaim, gpos),
+      walk(gd, gp, prev, gpad, gclaim, startClose(gpos)),
+    ]);
+  const metaRules = [metaInit, metaDone,
+    emit([], startClose(b.R), b.R, b.R),
+    emit([gfree], startClose(startClose(gfree)), startClose(gfree), gfree),
+    emit([gfree], startClose(endClose(gfree)), gfree, endClose(gfree)),
+    emit([gprev, gvalue], startClose(pair(gprev, gvalue)), gprev, gvalue),
+  ];
+  const metaAdmissions = metaRules.map(rule => pair(metaTheory, rule));
+  const metaEnv = pair(b.C, metaTheory);
+
+  // Source Rules are ordinary fixtures. The native generator receives each
+  // whole admission as a Link; it never receives host-extracted P/Q/roles.
+  const fixed = at(30);
+  const empty = admit(defineRule(memory, [], fixed, []));
+  const long = admit(defineRule(memory, [], fixed, [b.R, b.R, b.C, b.O, b.R]));
+  const rootEnd = admit(defineRule(memory, [], fixed, [b.C]));
+  const rootRole = admit(defineRule(memory, [b.R], F(b.R, b.R), [b.R]));
+  // A fixed S(Q) wrapper would accidentally contain the original role O.
+  const imageWrapperRole = admit(defineRule(memory, [b.O], F(b.O, b.O), [b.R]));
+  const literalClaim = admit(defineRule(memory, [], F(claim, A), [B]));
+  const oldClaimRole = admit(defineRule(memory, [claim], F(claim, claim), [claim]));
+  const badP = F(A, D);
+  // A naive F(P,claimed) wrapper could bind the missing role END(P).
+  const missingWrapper = admit(defineRule(memory, [endClose(badP)], badP, [D]));
+  const topRole = admit(defineRule(memory, [x], x, [x]));
+  const sourceSpecs = [
+    { admission: one, count: 1 }, { admission: two, count: 2 },
+    { admission: repeated, count: 2 }, { admission: collapse, count: 1 },
+    { admission: bad, count: 1 }, { admission: empty, count: 0 },
+    { admission: long, count: 5 }, { admission: rootEnd, count: 1 },
+    { admission: rootRole, count: 1 }, { admission: imageWrapperRole, count: 1 },
+    { admission: literalClaim, count: 1 }, { admission: oldClaimRole, count: 1 },
+    { admission: missingWrapper, count: 1 }, { admission: topRole, count: 1 },
+  ] as const;
+  const sources = sourceSpecs.map(v => v.admission);
+  const baseMembers = () => new Set<LinkHandle>([...sources, ...metaAdmissions, metaEnv]);
+  const activate = (members: Set<LinkHandle>, env: LinkHandle,
+    key: LinkHandle, endpoint: LinkHandle): void => {
+    const truth = pair(key, endpoint);
+    const ctx = defineContext(memory, env, truth);
+    members.add(env);
+    members.add(truth);
+    members.add(ctx);
+    members.add(pair(env, ctx));
+  };
+  const initialMembers = baseMembers();
+  for (const admission of sources)
+    activate(initialMembers, metaEnv, checkerFor(admission), F(initTag, admission));
+  const initial = aset(initialMembers);
+  setSame(structuralTheorySnapshot(memory, initial, theory).map(v => v.admission),
+    sources, "R3 exact protected source fixture");
+  for (const admission of sources)
+    same(structuralTheorySnapshot(memory, initial, checkerFor(admission)).length, 0,
+      "R3 no prebuilt checker authority");
+
+  const generate = (input: AsetState) => {
+    let state = input, rounds = 0, matches = 0;
+    for (; rounds < 12; rounds += 1) {
+      const result = gammaStructuralAset(memory, state);
+      state = result.after;
+      matches += result.rawRuleMatches;
+      if (result.quiescent) return { state, rounds, matches };
+    }
+    throw new Error("R3 finite generation did not quiesce");
+  };
+  const generated = generate(initial);
+  same(generated.rounds, 7, "R3 init + five cells + completion");
+  same(generated.matches, sourceSpecs.reduce((n, item) => n + item.count + 2, 0),
+    "R3 exactly one native step per input/cell/completion");
+  const sourceSnapshot = structuralTheorySnapshot(memory, generated.state, theory);
+  setSame(sourceSnapshot.map(v => v.admission), sources, "R3 source admissions unchanged");
+  setSame(structuralTheorySnapshot(memory, generated.state, metaTheory).map(v => v.admission),
+    metaAdmissions, "R3 generator admissions unchanged");
+  const generatedCurrent = activeMemberships(memory, generated.state);
+  for (const { admission, count } of sourceSpecs) {
+    const selected = checkerFor(admission);
+    const derivedRules = structuralTheorySnapshot(memory, generated.state, selected);
+    same(derivedRules.length, count + 2, "R3 exactly two comparisons and one Rule per image");
+    setSame(derivedRules.filter(v => v.rule === compareRegular || v.rule === compareRoot)
+      .map(v => v.rule), [compareRegular, compareRoot], "R3 shared comparisons");
+    const original = sourceSnapshot.find(v => v.admission === admission);
+    assert(original !== undefined, "R3 original fixture Rule");
+    const before = memory.linkCount;
+    const roles = [...original.roles, endClose(admission), startClose(admission)];
+    same(memory.linkCount, before, "R3 role coordinates already formed by Gamma");
+    for (const rule of derivedRules.filter(v => v.rule !== compareRegular && v.rule !== compareRoot)) {
+      same(rule.roles.length, roles.length, "R3 extended dictionary arity");
+      roles.forEach((role, i) => same(rule.roles[i], role, "R3 original dictionary preserved"));
+    }
+    const done = F(doneTag, relativePosition(startClose(admission), count));
+    const active = generatedCurrent.filter(v => memory.poles(v.truth).start === selected)
+      .map(v => memory.poles(v.truth).end);
+    assert(active.includes(done), "R3 complete traversal witness");
+  }
+  same(structuralTheorySnapshot(memory, generated.state, checkerFor(hidden)).length, 0,
+    "R3 physically present unlaunched Rule has no generated authority");
+
+  // Query key preserves the original admission and exact input/output;
+  // generated templates do not substitute that key. Positions count from
+  // the end of the exact source sequence, relative to the claimed value.
+  let nativeCases = 0;
+  const verifyNative = (requested: readonly LinkHandle[], p: LinkHandle, q: LinkHandle,
+    expected: readonly (readonly [LinkHandle, number])[], planned: number): void => {
+    const members = new Set(generated.state.members);
+    const requests = requested.map(admission => {
+      const selected = checkerFor(admission), key = F(admission, F(p, q));
+      activate(members, pair(b.C, selected), key, nativeRequest(p, q));
+      return { admission, selected, key };
+    });
+    const first = gammaStructuralAset(memory, aset(members));
+    same(first.rawRuleMatches, planned, "R3 original domain and image formation");
+    const second = gammaStructuralAset(memory, first.after);
+    same(second.rawRuleMatches, expected.length, "R3 exact equality, including ROOT");
+    const final = gammaStructuralAset(memory, second.after);
+    same(final.rawRuleMatches, 0, "R3 no further computation");
+    const observed: LinkHandle[] = [];
+    const current = activeMemberships(memory, final.after);
+    for (const request of requests) {
+      for (const active of current.filter(v => v.theory === request.selected)) {
+        const truth = memory.poles(active.truth);
+        same(truth.start, request.key, "R3 original source and query key preserved");
+        const poles = memory.poles(truth.end);
+        if (poles.start === truth.end || poles.end === truth.end) continue;
+        // Only a regular F(position,position) is the accepted phase.
+        const left = memory.poles(poles.start), right = memory.poles(poles.end);
+        assert(left.end === poles.start && right.start === poles.end &&
+          left.start === right.end, "R3 accepted evidence shape");
+        observed.push(F(request.admission, left.start));
+      }
+      setSame(structuralTheorySnapshot(memory, final.after, request.selected).map(v => v.admission),
+        structuralTheorySnapshot(memory, generated.state, request.selected).map(v => v.admission),
+        "R3 checking does not change generated theory");
+    }
+    setSame(observed, expected.map(([admission, j]) => F(admission, relativePosition(q, j))),
+      "R3 native exact supports before verdict");
+    setSame(structuralTheorySnapshot(memory, final.after, theory).map(v => v.admission),
+      sources, "R3 checking leaves source theory unchanged");
+    nativeCases += 1;
+  };
+  verifyNative([one, two], p, q, [[one, 0], [two, 1]], 3);
+  verifyNative([one, two], p, other, [[two, 0]], 3);
+  verifyNative([one, two], p, unrelated, [], 3);
+  verifyNative([one, two], F(cur(S, A, B), cur(S, D, C)), q, [], 0);
+  verifyNative([repeated], p, q, [[repeated, 0], [repeated, 1]], 2);
+  verifyNative([collapse], collapseInput, b.O, [[collapse, 0]], 1);
+  verifyNative([collapse], collapseInput, b.C, [], 1);
+  verifyNative([bad], p, unrelated, [], 0);
+  verifyNative([empty], fixed, b.R, [], 0);
+  verifyNative([long], fixed, b.R, [[long, 0], [long, 3], [long, 4]], 5);
+  verifyNative([long, rootEnd], fixed, b.C, [[long, 2], [rootEnd, 0]], 6);
+  verifyNative([long, rootEnd], fixed, b.O, [[long, 1]], 6);
+  verifyNative([rootRole, oldClaimRole], F(A, A), A, [[rootRole, 0], [oldClaimRole, 0]], 2);
+  verifyNative([imageWrapperRole], F(A, A), b.R, [[imageWrapperRole, 0]], 1);
+  verifyNative([literalClaim], F(claim, A), B, [[literalClaim, 0]], 1);
+  verifyNative([literalClaim], F(B, A), B, [], 0);
+  same(step(theory, [missingWrapper], badP).matches, 0, "R3 original wrapper-only role missing");
+  verifyNative([missingWrapper], badP, D, [], 0);
+  verifyNative([topRole], b.R, b.R, [[topRole, 0]], 1);
+  verifyNative([topRole], b.O, b.O, [[topRole, 0]], 1);
+  verifyNative([topRole], b.R, b.C, [], 1);
+  verifyNative([hidden], p, q, [], 0); // no authority; not complete proof search
+  same(nativeCases, 21, "R3 all native checking cases");
+
+  // Explicit trust boundary: the generator sees the admitted Rule as data.
+  // It rejects another Theory coordinate, but an unauthorized launch with
+  // a physically existing same-Theory Rule can still generate checkers.
+  // Hence launch authority cannot be inferred merely from structural form.
+  const foreign = pair(F(at(22), at(23)), memory.poles(one).end);
+  const foreignMembers = baseMembers();
+  activate(foreignMembers, metaEnv, checkerFor(foreign), F(initTag, foreign));
+  const foreignResult = generate(aset(foreignMembers));
+  same(foreignResult.matches, 0, "R3 foreign source coordinate rejected");
+  same(structuralTheorySnapshot(memory, foreignResult.state, checkerFor(foreign)).length,
+    0, "R3 no foreign checker publication");
+  const rogueMembers = baseMembers();
+  activate(rogueMembers, metaEnv, checkerFor(hidden), F(initTag, hidden));
+  const rogue = generate(aset(rogueMembers));
+  assert(!rogue.state.members.has(hidden), "R3 rogue source still not admitted");
+  same(structuralTheorySnapshot(memory, rogue.state, checkerFor(hidden)).length,
+    5, "R3 falsifier: untrusted launch can generate three checkers and two comparisons");
+  console.log([
+    "MTS_R16_NATIVE_RULE_GENERATION=PASS_SCOPED",
+    "GENERATOR_RULES=6", "COMPARISON_RULES=2",
+    "SOURCE_RULES=" + sources.length, "GENERATION_MATCHES=" + generated.matches,
+    "GENERATION_ROUNDS=" + generated.rounds, "CHECK_CASES=" + nativeCases,
+    "SOURCE_ROLE_RENAMING=0", "HOST_PER_RULE_BUILDER=0",
+    "ROOT_START_END_PAIR_CELLS=PASS", "WRAPPER_ROLE_CAPTURE=AVOIDED",
+    "UNTRUSTED_LAUNCH_FALSIFIER=REPRODUCED", "THEORY_ENUMERATION=OPEN",
+  ].join(" "));
+
+
+  // R4: one protected finite source bundle, two derived views. The source
+  // admits no separately supplied per-rule list. This is a static bundle
+  // construction experiment, not a membership reader for an arbitrary M_t.
+  for (let i = 120; i < 160; i += 1) {
+    seed = pair(seed, i % 2 === 0 ? b.O : b.C);
+    anchors.push(seed);
+  }
+  const r4Meta = F(at(24), at(25)), r4Checker = F(at(26), at(27));
+  const r4Env = pair(b.C, r4Meta);
+  const srcInit = at(28), srcWalk = at(29), chkInit = at(31), chkWalk = at(32),
+    imgWalk = at(33), decodeTag = at(34), resultTag = at(35);
+  const [bd, rem, ix, dp, dc, dd, pp, ss, ip, rr, vv, ff] =
+    [140,141,142,143,144,145,146,147,148,149,150,151].map(at) as
+    [LinkHandle,LinkHandle,LinkHandle,LinkHandle,LinkHandle,LinkHandle,
+      LinkHandle,LinkHandle,LinkHandle,LinkHandle,LinkHandle,LinkHandle];
+  const [ci, cj, cb, cq, cr, ca] =
+    [120,121,122,123,124,125].map(at) as
+    [LinkHandle,LinkHandle,LinkHandle,LinkHandle,LinkHandle,LinkHandle];
+  const source4 = pair(theory, pair(startClose(dd), pair(pp, ss)));
+  const cell4 = (prev: LinkHandle, value: LinkHandle) => startClose(pair(prev,value));
+  const bundleWalk = (seq: LinkHandle, pad: LinkHandle, claimed: LinkHandle, index: LinkHandle) =>
+    F(chkWalk,F(seq,F(pad,F(claimed,index))));
+  const imageWalk = (d: LinkHandle, p: LinkHandle, seq: LinkHandle, pad: LinkHandle,
+    claimed: LinkHandle, index: LinkHandle, pos: LinkHandle) =>
+    F(imgWalk,F(d,F(p,F(seq,F(pad,F(claimed,F(index,pos)))))));
+  const decode = (base: LinkHandle, index: LinkHandle, pos: LinkHandle, seq: LinkHandle) =>
+    F(decodeTag,F(base,F(index,F(pos,seq))));
+  const result4 = (admission: LinkHandle, pos: LinkHandle) =>
+    F(resultTag,F(admission,pos));
+  // All source-specific rule templates below are generated by Gamma.
+  // The index is a form S^i(pad) where pad is bound to the regular F(p,q).
+  // Hence the decoder's stop and step alternatives are disjoint.
+  const checker4 = (d: LinkHandle, p: LinkHandle, image: LinkHandle,
+    pad: LinkHandle, claimed: LinkHandle, index: LinkHandle, pos: LinkHandle) => {
+    const extended = startClose(pair(startClose(pair(d,pad)),claimed));
+    const input = startClose(pair(p,pair(pad,claimed)));
+    const pending = endClose(F(F(index,pos),F(pad,pair(claimed,image))));
+    return pair(startClose(extended),pair(input,materializeExactSequence(memory,[pending])));
+  };
+  // The selected bundle is embedded as data in the comparisons generated
+  // from the one protected launch; a submitted query supplies no bundle.
+  const regular4 = defineRule(memory,[ci,cj,cb,cq],
+    endClose(F(F(ci,cj),F(cb,pair(cq,cq)))),[decode(cb,ci,cj,bd)]);
+  const root4 = defineRule(memory,[ci,cj,cb],
+    endClose(F(F(ci,cj),F(cb,b.R))),[decode(cb,ci,cj,bd)]);
+  const decodeStep = defineRule(memory,[cb,ci,cj,cr,ca],
+    decode(cb,startClose(ci),cj,cell4(cr,ca)),[decode(cb,ci,cj,cr)]);
+  const decodeStop = defineRule(memory,[cb,cj,cr,ca],
+    decode(cb,cb,cj,cell4(cr,ca)),[result4(ca,cj)]);
+  const emit4 = (roles: readonly LinkHandle[], cell: LinkHandle,
+    prev: LinkHandle, image: LinkHandle) => defineRule(memory,
+    [dd,pp,dp,dc,ix,ip,...roles], imageWalk(dd,pp,cell,dp,dc,ix,ip),[
+      checker4(dd,pp,image,dp,dc,ix,ip),
+      imageWalk(dd,pp,prev,dp,dc,ix,startClose(ip)),
+    ]);
+  const r4Rules = [
+    defineRule(memory,[bd],F(srcInit,bd),[F(srcWalk,bd)]),
+    defineRule(memory,[rem,dd,pp,ss],F(srcWalk,cell4(rem,source4)),
+      [memory.poles(source4).end,F(srcWalk,rem)]),
+    defineRule(memory,[],F(srcWalk,b.R),[]),
+    defineRule(memory,[bd],F(chkInit,bd),[
+      regular4,root4,decodeStep,decodeStop,
+      bundleWalk(bd,endClose(bd),startClose(bd),endClose(bd)),
+    ]),
+    defineRule(memory,[rem,dd,pp,ss,dp,dc,ix],bundleWalk(cell4(rem,source4),dp,dc,ix),[
+      bundleWalk(rem,dp,dc,startClose(ix)),imageWalk(dd,pp,ss,dp,dc,ix,dc),
+    ]),
+    defineRule(memory,[dp,dc,ix],bundleWalk(b.R,dp,dc,ix),[]),
+    defineRule(memory,[dd,pp,dp,dc,ix,ip],imageWalk(dd,pp,b.R,dp,dc,ix,ip),[]),
+    emit4([],startClose(b.R),b.R,b.R),
+    emit4([ff],startClose(startClose(ff)),startClose(ff),ff),
+    emit4([ff],startClose(endClose(ff)),ff,endClose(ff)),
+    emit4([rr,vv],cell4(rr,vv),rr,vv),
+  ];
+  const r4Admissions = r4Rules.map(rule => pair(r4Meta,rule));
+  const exhaust = (input: AsetState) => {
+    let state = input;
+    for(let n=0;n<100;n+=1) {
+      const next = gammaStructuralAset(memory,state);
+      state=next.after;
+      if(next.quiescent)return state;
+    }
+    throw new Error("R4 finite traversal failed to quiesce");
+  };
+  // The fixture selects one bundle value, not two authorities. Both
+  // initial contexts refer to precisely that value. No source admissions
+  // or checking rules are present in the starting semantic membership.
+  const loadBundle = (bundle: LinkHandle) => {
+    const members = new Set<LinkHandle>([...r4Admissions,r4Env,bundle]);
+    activate(members,r4Env,theory,F(srcInit,bundle));
+    activate(members,r4Env,r4Checker,F(chkInit,bundle));
+    const initial = aset(members);
+    same(structuralTheorySnapshot(memory,initial,theory).length,0,"R4 no independent source list");
+    same(structuralTheorySnapshot(memory,initial,r4Checker).length,0,"R4 no prebuilt checker");
+    return exhaust(initial);
+  };
+  // Observers below compare the actual native result against expected
+  // fixtures. The runtime does not extract fields or select proof supports.
+  const observe4 = (state: AsetState,bundle: LinkHandle,p: LinkHandle,q: LinkHandle) => {
+    const members = new Set(state.members);
+    const key = F(bundle,F(p,q));
+    activate(members,pair(b.C,r4Checker),key,nativeRequest(p,q));
+    const final = exhaust(aset(members));
+    const out: LinkHandle[]=[];
+    for(const item of activeMemberships(memory,final).filter(v=>v.theory===r4Checker)){
+      const t=memory.poles(item.truth);
+      same(t.start,key,"R4 selected bundle and request preserved");
+      const x=memory.poles(t.end);
+      const l=memory.poles(x.start),h=memory.poles(x.end);
+      if(l.end!==x.start||l.start!==resultTag||h.start!==x.end)continue;
+      out.push(h.end);
+    }
+    setSame(structuralTheorySnapshot(memory,final,theory).map(v=>v.admission),
+      structuralTheorySnapshot(memory,state,theory).map(v=>v.admission),"R4 source remains fixed");
+    return out;
+  };
+  let r4Cases=0;
+  const checkBundle=(list: readonly LinkHandle[],input: LinkHandle,output: LinkHandle,
+    expected: readonly (readonly [LinkHandle,number])[])=>{
+    const bundle=materializeExactSequence(memory,list), state=loadBundle(bundle);
+    setSame(structuralTheorySnapshot(memory,state,theory).map(v=>v.admission),list,
+      "R4 all and only bundle source admissions");
+    const actual=observe4(state,bundle,input,output);
+    setSame(actual,expected.map(([a,j])=>F(a,relativePosition(output,j))),
+      "R4 exact source witnesses, duplicate admission quotient");
+    r4Cases+=1;
+    return {bundle,state,actual};
+  };
+  checkBundle([],p,q,[]);
+  checkBundle([one],p,q,[[one,0]]);
+  const complete4=checkBundle([one,two],p,q,[[one,0],[two,1]]);
+  checkBundle([two,one],p,q,[[one,0],[two,1]]);
+  checkBundle([one,two,one],p,q,[[one,0],[two,1]]);
+  checkBundle([one,two],p,other,[[two,0]]);
+  checkBundle([one,two],p,unrelated,[]);
+  checkBundle([one,two],F(cur(S,A,B),cur(T,B,C)),q,[]);
+  checkBundle([repeated],p,q,[[repeated,0],[repeated,1]]);
+  checkBundle([collapse],collapseInput,b.O,[[collapse,0]]);
+  checkBundle([collapse],collapseInput,b.C,[]);
+  checkBundle([bad,missingWrapper],p,unrelated,[]);
+  checkBundle([bad,missingWrapper],badP,D,[]);
+  checkBundle([empty,long,rootEnd],fixed,b.R,[[long,0],[long,3],[long,4]]);
+  checkBundle([empty,long,rootEnd],fixed,b.C,[[long,2],[rootEnd,0]]);
+  checkBundle([rootRole,oldClaimRole],F(A,A),A,[[rootRole,0],[oldClaimRole,0]]);
+  checkBundle([imageWrapperRole],F(A,A),b.R,[[imageWrapperRole,0]]);
+  checkBundle([topRole],b.R,b.R,[[topRole,0]]);
+  checkBundle([literalClaim],F(claim,A),B,[[literalClaim,0]]);
+  checkBundle([literalClaim],F(B,A),B,[]);
+  checkBundle([one,hidden],p,q,[[one,0],[hidden,1],[hidden,2]]);
+  same(r4Cases,21,"R4 all cases executed");
+  assert(!complete4.state.members.has(hidden),"R4 physically existing hidden source excluded");
+  // Falsifier: editing one derived membership view without rebuilding
+  // from the selected bundle breaks the correspondence. This is not a
+  // native rejection claim, but a precise integrity obligation.
+  const injected=aset([...complete4.state.members,hidden]);
+  const observed=observe4(injected,complete4.bundle,p,q);
+  setSame(observed,complete4.actual,"R4 stale checker does not see injected source");
+  assert(structuralTheorySnapshot(memory,injected,theory).some(v=>v.admission===hidden),
+    "R4 unauthorized independent view mutation reproduced");
+  const omitted=aset([...complete4.state.members].filter(v=>v!==two));
+  setSame(observe4(omitted,complete4.bundle,p,q),complete4.actual,
+    "R4 stale checker still reports omitted admission");
+  assert(!structuralTheorySnapshot(memory,omitted,theory).some(v=>v.admission===two),
+    "R4 omitted source counterexample reproduced");
+  // Another input-phase attack remains possible if the protected boundary
+  // is bypassed. Do not confuse a native decoder with authority enforcement.
+  const forged=new Set(complete4.state.members);
+  const forgedKey=F(complete4.bundle,F(p,q));
+  const forgedBase=F(p,q);
+  activate(forged,pair(b.C,r4Checker),forgedKey,
+    decode(forgedBase,forgedBase,q,materializeExactSequence(memory,[hidden])));
+  const forgedResult=exhaust(aset(forged));
+  assert(currentTruths(memory,forgedResult).includes(pair(forgedKey,result4(hidden,q))),
+    "R4 forged decoder start remains a falsifier");
+  console.log("MTS_R16_PROTECTED_BUNDLE=PASS_SCOPED CASES="+r4Cases+
+    " SOURCE_AND_CHECKER_FROM_ONE_BUNDLE=PASS NATIVE_SUPPORT_DECODE=PASS"+
+    " DUPLICATE_ADMISSION_QUOTIENT=PASS PERMUTATION=PASS"+
+    " INDEPENDENT_VIEW_MUTATION_FALSIFIER=REPRODUCED"+
+    " FORGED_START_FALSIFIER=REPRODUCED DYNAMIC_MEMBERSHIP=OPEN");
+
+
+  // R5: all comparison/decoder roles derived by Gamma from the selected
+  // bundle. A common base also contains the fixed structural coordinates
+  // of the comparison/decoder, to exclude capture of those constants.
+  // This does not generate names or add a primitive to MTS.
+  const r5Meta = F(at(36),at(37)), r5Env = pair(b.C,r5Meta);
+  const basis5 = (bundle: LinkHandle) => F(bundle,F(decodeTag,resultTag));
+  const roles5 = (bundle: LinkHandle) => {
+    // Equal-rank antichain: using consecutive S^i(base) instead would
+    // let a constructed START(role) coincide with another declared role.
+    const base=basis5(bundle);
+    return [b.R,b.O,b.C,b.L,b.U,startClose(b.O)].map(marker=>F(base,marker)) as
+      [LinkHandle,LinkHandle,LinkHandle,LinkHandle,LinkHandle,LinkHandle];
+  };
+  const [i5,j5,b5,q5,r5,a5]=roles5(bd);
+  const common5 = [
+    defineRule(memory,[i5,j5,b5,q5],
+      endClose(F(F(i5,j5),F(b5,pair(q5,q5)))),[decode(b5,i5,j5,bd)]),
+    defineRule(memory,[i5,j5,b5],
+      endClose(F(F(i5,j5),F(b5,b.R))),[decode(b5,i5,j5,bd)]),
+    defineRule(memory,[b5,i5,j5,r5,a5],
+      decode(b5,startClose(i5),j5,cell4(r5,a5)),[decode(b5,i5,j5,r5)]),
+    defineRule(memory,[b5,j5,r5,a5],
+      decode(b5,b5,j5,cell4(r5,a5)),[result4(a5,j5)]),
+  ];
+  const init5 = defineRule(memory,[bd],F(chkInit,bd),[
+    ...common5,bundleWalk(bd,endClose(bd),startClose(bd),endClose(bd)),
+  ]);
+  const r5Rules=r4Rules.map((rule,i)=>i===3?init5:rule);
+  const r5Admissions=r5Rules.map(rule=>pair(r5Meta,rule));
+  // Separate immutable selections share one ordinary Link carrier. The
+  // actual source admission is transported to a bundle-qualified theory;
+  // the checker still returns the exact ORIGINAL admission as evidence.
+  const selectedSource5=(bundle:LinkHandle)=>F(theory,bundle);
+  const selectedChecker5=(bundle:LinkHandle)=>F(r4Checker,bundle);
+  const initial5=aset([...r5Admissions,r5Env]);
+  const publish5=(state:AsetState,bundle:LinkHandle)=>{
+    const members=new Set(state.members);
+    assert(structuralTheorySnapshot(memory,state,selectedSource5(bundle)).length===0,
+      "R5 new selected source has no earlier admissions");
+    same(structuralTheorySnapshot(memory,state,selectedChecker5(bundle)).length,0,
+      "R5 new selected checker has no earlier admissions");
+    members.add(bundle);
+    activate(members,r5Env,selectedSource5(bundle),F(srcInit,bundle));
+    activate(members,r5Env,selectedChecker5(bundle),F(chkInit,bundle));
+    return exhaust(aset(members));
+  };
+  const assertViews5=(state:AsetState,bundle:LinkHandle,source:readonly LinkHandle[])=>{
+    setSame(structuralTheorySnapshot(memory,state,selectedSource5(bundle)).map(v=>v.rule),
+      source.map(a=>memory.poles(a).end),"R5 exact source rule projection");
+    const checks=structuralTheorySnapshot(memory,state,selectedChecker5(bundle));
+    const before=memory.linkCount;
+    const [ii,jj,bb,qq,rrr,aa]=roles5(bundle);
+    same(memory.linkCount,before,"R5 fresh role coordinates were formed by Gamma");
+    const expectedRoles=[
+      [ii,jj,bb,qq],[ii,jj,bb],[bb,ii,jj,rrr,aa],[bb,jj,rrr,aa],
+    ];
+    for(const wanted of expectedRoles){
+      same(checks.filter(c=>c.roles.length===wanted.length&&
+        c.roles.every((v,i)=>v===wanted[i])).length,1,"R5 exact generated common dictionary");
+    }
+    const imageCount=source.reduce((n,a)=>{
+      const rule=readStructuralRule(memory,memory.poles(a).end);
+      return n+readExactSequence(memory,memory.poles(rule.body).end).values.length;
+    },0);
+    same(checks.length,4+imageCount,"R5 exact generated checker count");
+  };
+  const query5=(state:AsetState,bundle:LinkHandle,input:LinkHandle,output:LinkHandle,
+    request:LinkHandle=nativeRequest(input,output))=>{
+    const members=new Set(state.members);
+    const key=F(bundle,F(input,output));
+    activate(members,pair(b.C,selectedChecker5(bundle)),key,request);
+    const final=exhaust(aset(members));
+    const out:LinkHandle[]=[];
+    for(const item of activeMemberships(memory,final).filter(v=>v.theory===selectedChecker5(bundle))){
+      const t=memory.poles(item.truth);
+      if(t.start!==key)continue;
+      const x=memory.poles(t.end),l=memory.poles(x.start),h=memory.poles(x.end);
+      if(l.end!==x.start||l.start!==resultTag||h.start!==x.end)continue;
+      out.push(h.end);
+    }
+    return {final,out};
+  };
+  const want5=(output:LinkHandle,expected:readonly (readonly [LinkHandle,number])[])=>
+    expected.map(([a,j])=>F(a,relativePosition(output,j)));
+  // A real R4 capture: one of its fixed comparator roles occurs as a
+  // constant in the selected bundle. Substitution can corrupt the source
+  // sequence that its decoder receives. R5 must preserve the exact Link.
+  const capture5=admit(defineRule(memory,[],ci,[B]));
+  const captureBundle=materializeExactSequence(memory,[capture5]);
+  const oldCapture=observe4(loadBundle(captureBundle),captureBundle,ci,B);
+  assert(!oldCapture.includes(F(capture5,B)),"R5 R4 fixed-role capture falsifier");
+  let cases5=0;
+  const case5=(list:readonly LinkHandle[],input:LinkHandle,output:LinkHandle,
+    expected:readonly (readonly [LinkHandle,number])[])=>{
+    const bundle=materializeExactSequence(memory,list);
+    const state=publish5(initial5,bundle);
+    assertViews5(state,bundle,list);
+    setSame(query5(state,bundle,input,output).out,want5(output,expected),
+      "R5 native exact support");
+    cases5+=1;
+  };
+  case5([],p,q,[]);
+  case5([capture5],ci,B,[[capture5,0]]);
+  // Each previous fixed role may be ordinary source data.
+  for(const value of [ci,cj,cb,cq,cr,ca]){
+    const a=admit(defineRule(memory,[],value,[B]));
+    case5([a],value,B,[[a,0]]);
+    case5([a],value,C,[]);
+  }
+  // All previous fixed role coordinates as source data in one bundle.
+  const allFixed=[ci,cj,cb,cq,cr,ca].map(v=>admit(defineRule(memory,[],v,[B])));
+  case5(allFixed,ci,B,[[allFixed[0]!,0]]);
+  case5([one,two],p,q,[[one,0],[two,1]]);
+  case5([two,one],p,q,[[one,0],[two,1]]);
+  case5([repeated],p,q,[[repeated,0],[repeated,1]]);
+  case5([collapse],collapseInput,b.O,[[collapse,0]]);
+  case5([topRole],b.R,b.R,[[topRole,0]]);
+  case5([bad,missingWrapper],p,unrelated,[]);
+  case5([rootRole],F(A,A),A,[[rootRole,0]]);
+  case5([imageWrapperRole],F(A,A),b.R,[[imageWrapperRole,0]]);
+  case5([empty,long,rootEnd],fixed,b.C,[[long,2],[rootEnd,0]]);
+  same(cases5,24,"R5 cases executed");
+
+  // Coexistence/selection experiment, not an atomic mutable alias.
+  // Publish a second immutable source/checker pair without erasing or
+  // mutating the first one; then query both selected theories.
+  const oldBundle=materializeExactSequence(memory,[one,two]);
+  const newBundle=materializeExactSequence(memory,[one,repeated]);
+  const oldState=publish5(initial5,oldBundle);
+  const oldQuery=query5(oldState,oldBundle,p,q);
+  setSame(oldQuery.out,want5(q,[[one,0],[two,1]]),"R5 old selection");
+  const both=publish5(oldQuery.final,newBundle);
+  assertViews5(both,oldBundle,[one,two]);
+  assertViews5(both,newBundle,[one,repeated]);
+  const newQuery=query5(both,newBundle,p,q);
+  setSame(newQuery.out,want5(q,[[one,0],[repeated,0],[repeated,1]]),"R5 new selection");
+  setSame(query5(newQuery.final,oldBundle,p,q).out,oldQuery.out,
+    "R5 retained old selection is still coherent");
+  setSame(query5(newQuery.final,newBundle,p,other).out,[],
+    "R5 removed source cannot justify result in new selection");
+  setSame(query5(newQuery.final,oldBundle,p,other).out,want5(other,[[two,0]]),
+    "R5 removed source still justifies historical result");
+
+  // A native scope selection is still part of the protected start:
+  // a forged key naming B2 in the execution environment for B1 must not
+  // be confused with an authorized B2 proof, even if an output exists.
+  const wrongMembers=new Set(both.members);
+  const wrongKey=F(newBundle,F(p,other));
+  activate(wrongMembers,pair(b.C,selectedChecker5(oldBundle)),wrongKey,nativeRequest(p,other));
+  const wrong=exhaust(aset(wrongMembers));
+  assert(currentTruths(memory,wrong).includes(pair(wrongKey,result4(two,other))),
+    "R5 falsifier: mismatched query key and execution context");
+  console.log("MTS_R16_BUNDLE_SELECTION=PASS_SCOPED CASES="+cases5+
+    " R4_FIXED_ROLE_CAPTURE=REPRODUCED NATIVE_FRESH_COMPARISON_ROLES=6"+
+    " OLD_NEW_SELECTION_COEXIST=PASS EXACT_SCOPE_KEY_FALSIFIER=REPRODUCED"+
+    " MUTABLE_SELECTION_PUBLICATION=OPEN");
+
+
+  // R6a: one small actual FORMAL/JSON specimen feeds the accepted R5
+  // research profile. No host reconstruction of its source Rule or query.
+  // This represents an admitted A16-shaped local transformation, not an
+  // unconditional proof of A16 nor the complete FND-07 theorem.
+  const formal6 = `{
+    O : ♂∞,
+    C : ∞♀,
+    L : O->C,
+    U : C->O,
+    Base : (U->L)->O,
+    T : Base♀->♂(Base->C),
+    V : [K,A,B],
+    D : ♂V,
+    P : (K->A)♀->♂(A->B),
+    Q : K->B,
+    I : [Q],
+    Rule : D->(P->I),
+    Admission : T->Rule,
+    Bundle : [Admission],
+    From : (O->C)♀->♂(C->L),
+    To : O->L,
+    Wrong : L->O,
+    Request : ♂(From->((From♀->♂To)->To)),
+    BadRequest : ♂(From->((From♀->♂Wrong)->Wrong)),
+    Witness : Admission♀->♂To
+  }`;
+  const json6 = {
+    O:"♂∞",C:"∞♀",L:"O->C",U:"C->O",Base:"(U->L)->O",
+    T:"Base♀->♂(Base->C)",V:["K","A","B"],D:"♂V",
+    P:"(K->A)♀->♂(A->B)",Q:"K->B",I:["Q"],Rule:"D->(P->I)",
+    Admission:"T->Rule",Bundle:["Admission"],From:"(O->C)♀->♂(C->L)",
+    To:"O->L",Wrong:"L->O",Request:"♂(From->((From♀->♂To)->To))",
+    BadRequest:"♂(From->((From♀->♂Wrong)->Wrong))",Witness:"Admission♀->♂To",
+  };
+  // Generic source profile as in the existing F1 production witness.
+  let cursor=F(at(157),at(158));
+  const fresh6=()=>{cursor=startClose(cursor);return cursor;};
+  const profile6={
+    blockForm:fresh6(),bareForm:fresh6(),bindingForm:fresh6(),bundleForm:fresh6(),
+    itemRole:fresh6(),bareValueRole:fresh6(),bindingNameRole:fresh6(),bindingValueRole:fresh6(),
+    bundleAnchorRole:fresh6(),bundleBodyRole:fresh6(),
+  };
+  const grammar6=materializeNativeSyntaxGrammar(memory,b,{
+    syntaxTag:fresh6(),markerSeed:fresh6(),rules:[
+      {form:profile6.blockForm,fields:[{role:profile6.itemRole,target:"child",min:0,max:null}]},
+      {form:profile6.bareForm,fields:[{role:profile6.bareValueRole,target:"carrier",min:1,max:1}]},
+      {form:profile6.bindingForm,fields:[
+        {role:profile6.bindingNameRole,target:"carrier",min:1,max:1},
+        {role:profile6.bindingValueRole,target:"carrier",min:1,max:1}]},
+      {form:profile6.bundleForm,fields:[
+        {role:profile6.bundleAnchorRole,target:"carrier",min:1,max:1},
+        {role:profile6.bundleBodyRole,target:"child",min:1,max:1}]},
+    ],
+  });
+  const profileRoot6=materializeV015SourceAnetProfile(memory,profile6);
+  const bytes6=new TextEncoder();
+  const f6=compileV015DirectFormalSourceAnet(memory,b,grammar6,profileRoot6,bytes6.encode(formal6));
+  const j6=compileV015DirectJsonSourceAnet(memory,b,grammar6,profileRoot6,bytes6.encode(JSON.stringify(json6)));
+  same(f6.sourceAset,j6.sourceAset,"R6 actual FORMAL and JSON source identity");
+  const den6=denoteV015ResolvedSourceAnet(memory,b,grammar6,profileRoot6,f6.sourceAset);
+  same(den6.members.size,0,"R6 definitions alone do not authorize execution");
+  const get6=(name:string):LinkHandle=>{
+    const carrier=materializeV012StringAnum(memory,b,bytes6.encode(name)).anumLink;
+    const key=materializeV015ContextualNamePath(memory,b,b.R,[carrier],true);
+    const matches=den6.bindings.filter(item=>item.coordinate===null&&item.name===key);
+    same(matches.length,1,"R6 exact selected source definition "+name);
+    return matches[0]!.value;
+  };
+  same(get6("T"),theory,"R6 selected fixture theory coordinate");
+  const bundle6=get6("Bundle"), admission6=get6("Admission");
+  const from6=get6("From"), to6=get6("To"), wrong6=get6("Wrong");
+  same(get6("Request"),nativeRequest(from6,to6),"R6 native request notation");
+  same(get6("BadRequest"),nativeRequest(from6,wrong6),"R6 negative request notation");
+  same(get6("Witness"),F(admission6,to6),"R6 exact witness notation");
+  // Protected selection supplies the source-denoted bundle as one value.
+  // R5 Gamma alone builds source and checking rules from it.
+  const state6=publish5(initial5,bundle6);
+  assertViews5(state6,bundle6,[admission6]);
+  const direct6=step(selectedSource5(bundle6),
+    structuralTheorySnapshot(memory,state6,selectedSource5(bundle6)).map(v=>v.admission),from6);
+  same(direct6.matches,1,"R6 source transformation admitted");
+  setSame(direct6.outputs,[to6],"R6 source Gamma result");
+  const good6=query5(state6,bundle6,from6,to6,get6("Request"));
+  setSame(good6.out,[get6("Witness")],"R6 native checker exact FORMAL witness");
+  setSame(query5(state6,bundle6,from6,wrong6,get6("BadRequest")).out,[],
+    "R6 false transformation has no support");
+  console.log("MTS_R16_FORMAL_SPECIMEN=PASS_SCOPED FORMAL_JSON_SOURCE_IDENTITY=PASS"+
+    " DEFINITION_IS_NOT_ADMISSION=PASS DIRECT_GAMMA=PASS NATIVE_CHECKER=PASS"+
+    " WRONG_RESULT_NO_SUPPORT=PASS FULL_GENERATOR_FORMAL=OPEN FND07_FULL=OPEN");
+
+}
+
+ruleFormCheckResearch();
