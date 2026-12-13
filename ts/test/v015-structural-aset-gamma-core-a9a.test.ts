@@ -1417,10 +1417,11 @@ function ruleFormCheckResearch(): void {
   const r5Meta = F(at(36),at(37)), r5Env = pair(b.C,r5Meta);
   const basis5 = (bundle: LinkHandle) => F(bundle,F(decodeTag,resultTag));
   const roles5 = (bundle: LinkHandle) => {
-    const values: LinkHandle[]=[];
-    let v=basis5(bundle);
-    for(let i=0;i<6;i+=1){v=startClose(v);values.push(v);}
-    return values as [LinkHandle,LinkHandle,LinkHandle,LinkHandle,LinkHandle,LinkHandle];
+    // Equal-rank antichain: using consecutive S^i(base) instead would
+    // let a constructed START(role) coincide with another declared role.
+    const base=basis5(bundle);
+    return [b.R,b.O,b.C,b.L,b.U,startClose(b.O)].map(marker=>F(base,marker)) as
+      [LinkHandle,LinkHandle,LinkHandle,LinkHandle,LinkHandle,LinkHandle];
   };
   const [i5,j5,b5,q5,r5,a5]=roles5(bd);
   const common5 = [
