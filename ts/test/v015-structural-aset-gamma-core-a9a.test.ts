@@ -1535,15 +1535,15 @@ function ruleFormCheckResearch(): void {
   // Publish a second immutable source/checker pair without erasing or
   // mutating the first one; then query both selected theories.
   const oldBundle=materializeExactSequence(memory,[one,two]);
-  const newBundle=materializeExactSequence(memory,[one,hidden]);
+  const newBundle=materializeExactSequence(memory,[one,repeated]);
   const oldState=publish5(initial5,oldBundle);
   const oldQuery=query5(oldState,oldBundle,p,q);
   setSame(oldQuery.out,want5(q,[[one,0],[two,1]]),"R5 old selection");
   const both=publish5(oldQuery.final,newBundle);
   assertViews5(both,oldBundle,[one,two]);
-  assertViews5(both,newBundle,[one,hidden]);
+  assertViews5(both,newBundle,[one,repeated]);
   const newQuery=query5(both,newBundle,p,q);
-  setSame(newQuery.out,want5(q,[[one,0],[hidden,1],[hidden,2]]),"R5 new selection");
+  setSame(newQuery.out,want5(q,[[one,0],[repeated,0],[repeated,1]]),"R5 new selection");
   setSame(query5(newQuery.final,oldBundle,p,q).out,oldQuery.out,
     "R5 retained old selection is still coherent");
   setSame(query5(newQuery.final,newBundle,p,other).out,[],
