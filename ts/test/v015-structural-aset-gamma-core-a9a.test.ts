@@ -769,3 +769,148 @@ function main(): void {
 }
 
 main();
+
+// #1912/#2003: исследовательский пример v0.16, не новая норма v0.15.
+// Проверяем существующие J0/S1/S2 и объединение образов на совместной форме.
+// Построение производной формы здесь выполняет только испытательная оснастка.
+// Оно НЕ является реализацией нативного получения формы произвольной DR.
+function ruleFormCheckResearch(): void {
+  const memory = new Memory();
+  const b = ensureRootBasis(memory);
+  const F = (x: LinkHandle, y: LinkHandle): LinkHandle =>
+    memory.ensure(memory.ensureEndSelfClosed(x), memory.ensureStartSelfClosed(y));
+  let seed = memory.ensure(b.U, b.L);
+  const anchors: LinkHandle[] = [];
+  for (let i = 0; i < 110; i += 1) {
+    seed = memory.ensure(seed, i % 2 === 0 ? b.O : b.C);
+    anchors.push(seed);
+  }
+  const at = (i: number): LinkHandle => {
+    const value = anchors[i];
+    assert(value !== undefined, "research anchor");
+    return value;
+  };
+  const theory = F(at(0), at(1));
+  const checkerTheory = F(at(2), at(3));
+  const question = at(4);
+  const [s, x, y, z, extra] = [60, 61, 62, 63, 64].map(at) as
+    [LinkHandle, LinkHandle, LinkHandle, LinkHandle, LinkHandle];
+  const roles = [s, x, y, z];
+  const cur = (scope: LinkHandle, a: LinkHandle, c: LinkHandle): LinkHandle =>
+    F(scope, F(a, c));
+  const premise = F(cur(s, x, y), cur(s, y, z));
+  const image = cur(s, x, z);
+  const side = cur(s, z, x);
+  const badImage = cur(s, x, extra);
+  const admit = (rule: LinkHandle): LinkHandle => memory.ensure(theory, rule);
+  const one = admit(defineRule(memory, roles, premise, [image]));
+  const two = admit(defineRule(memory, [...roles].reverse(), premise, [image, side]));
+  // Физическое наличие не равно допуску.
+  const hidden = admit(defineRule(memory, roles, premise, [image, image, side]));
+  const repeated = admit(defineRule(memory, roles, premise, [image, image]));
+  const bad = admit(defineRule(memory, [...roles, extra], premise, [badImage]));
+  const slot = (j: number): LinkHandle => {
+    let v = b.R;
+    for (let i = 0; i < j; i += 1) v = memory.ensureStartSelfClosed(v);
+    return v;
+  };
+  const witness = (admission: LinkHandle, j: number, p: LinkHandle, q: LinkHandle): LinkHandle =>
+    F(admission, F(slot(j), F(p, q)));
+
+  // Прочитать исходную форму, а не задавать второй предметный закон.
+  // Новые обозначения ролей не встречаются в исходном допуске (в этом
+  // конечном примере это следует из выбора anchors[90..] после [0..64]).
+  // Иначе подстановка могла бы преобразовать само свидетельство допуска.
+  const derived = (admission: LinkHandle, guard: boolean): readonly LinkHandle[] => {
+    const rule = memory.poles(admission).end;
+    verifyStructuralRuleAdmission(memory, theory, rule, admission);
+    const r = readStructuralRule(memory, rule);
+    const old = readStructuralRoleDictionary(memory, r.roleDictionary).roles;
+    const body = memory.poles(r.body);
+    if (guard) {
+      // Самосопоставление проверяет доступность всех объявленных ролей
+      // именно из исходной формы, прежде чем добавить форму результата.
+      unifyStructuralRuleTemplate(memory, body.start, body.start, old);
+    }
+    const fresh = old.map((_, i) => at(90 + i));
+    const rename = old.map((role, i) => ({ role, value: fresh[i]! }));
+    const p = instantiateV013StructuralTemplate(memory, body.start, rename);
+    return readExactSequence(memory, body.end).values.map((out, j) => {
+      const q = instantiateV013StructuralTemplate(memory, out, rename);
+      return memory.ensure(checkerTheory,
+        defineRule(memory, fresh, F(p, q), [witness(admission, j, p, q)]));
+    });
+  };
+  // Одна и та же Γ для прямого преобразования и проверки. Входы и
+  // ожидания задаёт тест; выбор совпадений и образование образов — Γ.
+  const step = (t: LinkHandle, allowed: readonly LinkHandle[], input: LinkHandle) => {
+    const env = memory.ensure(b.C, t);
+    const truth = memory.ensure(question, input);
+    const ctx = defineContext(memory, env, truth);
+    const state = aset([env, truth, ctx, memory.ensure(env, ctx), ...allowed]);
+    same(activeMemberships(memory, state).length, 1, "research one active context");
+    const result = gammaStructuralAset(memory, state);
+    const outputs = result.rawRuleMatches === 0 ? [] :
+      currentTruths(memory, result.after).map(v => {
+        const p = memory.poles(v);
+        same(p.start, question, "research question preserved");
+        return p.end;
+      });
+    if (result.rawRuleMatches === 0)
+      setSame(currentTruths(memory, result.after), [truth], "no match preserves question");
+    const before = structuralTheorySnapshot(memory, state, t).map(v => v.admission);
+    const after = structuralTheorySnapshot(memory, result.after, t).map(v => v.admission);
+    setSame(after, before, "research protected admission set preserved");
+    return { matches: result.rawRuleMatches, outputs };
+  };
+  const S = at(10), A = at(11), B = at(12), C = at(13), D = at(14), T = at(15);
+  const p = F(cur(S, A, B), cur(S, B, C));
+  const q = cur(S, A, C), other = cur(S, C, A), unrelated = cur(S, A, D);
+  const direct = step(theory, [one, two], p);
+  same(direct.matches, 2, "two different source rules");
+  setSame(direct.outputs, [q, other], "same output is deduplicated");
+  const check = [...derived(one, true), ...derived(two, true)];
+  const verified = step(checkerTheory, check, F(p, q));
+  same(verified.matches, 2, "two supports before projection");
+  setSame(verified.outputs, [witness(one, 0, p, q), witness(two, 0, p, q)],
+    "source admissions remain distinct and unchanged");
+  same(step(checkerTheory, [...check, ...check].reverse(), F(p, q)).matches, 2,
+    "repeated same admission does not create another support");
+  const unique = step(checkerTheory, check, F(p, other));
+  same(unique.matches, 1, "one support for second image");
+  setSame(unique.outputs, [witness(two, 1, p, other)], "exact image position");
+  assert(memory.poles(hidden).start === theory, "unadmitted rule exists physically");
+  for (const [label, input] of [
+    ["unsupported output", F(p, unrelated)],
+    ["wrong result scope", F(p, cur(T, A, C))],
+    ["inconsistent shared role", F(F(cur(S, A, B), cur(S, D, C)), q)],
+    ["inconsistent scope", F(F(cur(S, A, B), cur(T, B, C)), q)],
+    ["reversed premises", F(F(cur(S, B, C), cur(S, A, B)), q)],
+  ] as const) {
+    same(step(checkerTheory, check, input).matches, 0, label);
+  }
+  // Позиции различаются только в профиле, где существенен ExactSequence.
+  const repeatedDirect = step(theory, [repeated], p);
+  setSame(repeatedDirect.outputs, [q], "two equal images give one Link");
+  const repeatedCheck = step(checkerTheory, derived(repeated, true), F(p, q));
+  setSame(repeatedCheck.outputs, [witness(repeated, 0, p, q), witness(repeated, 1, p, q)],
+    "two exact image positions survive if position is observed");
+
+  // Контрпример к безусловному переносу: добавление результата к форме
+  // не должно разрешать роль, которую Γ не может определить из P.
+  same(step(theory, [bad], p).matches, 0, "source missing-role-binding");
+  let blocked = false;
+  try {
+    derived(bad, true);
+  } catch (error) {
+    if (!(error instanceof StructuralRuleError) || error.code !== "missing-role-binding") throw error;
+    blocked = true;
+  }
+  assert(blocked, "guard rejects role visible only in output");
+  const naive = step(checkerTheory, derived(bad, false), F(p, unrelated));
+  same(naive.matches, 1, "falsifier: naive paired form accepts unavailable source binding");
+  setSame(naive.outputs, [witness(bad, 0, p, unrelated)], "falsifier exact witness");
+  console.log("MTS_R16_RULE_FORM_CHECK=PASS_SCOPED DIRECT_GAMMA=REUSED SUPPORTS=0/1/2 MISSING_ROLE_FALSIFIER=REPRODUCED NATIVE_DERIVATION=OPEN");
+}
+
+ruleFormCheckResearch();
