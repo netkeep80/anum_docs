@@ -1,3 +1,9 @@
+import { materializeNativeSyntaxGrammar } from "../src/native-syntax-grammar.js";
+import { compileV015DirectFormalSourceAnet } from "../src/v015-direct-formal-source.js";
+import { compileV015DirectJsonSourceAnet } from "../src/v015-direct-json-source.js";
+import { denoteV015ResolvedSourceAnet, materializeV015SourceAnetProfile } from "../src/v015-source-anet.js";
+import { materializeV015ContextualNamePath } from "../src/v015-link-definition.js";
+import { materializeV012StringAnum } from "../src/v012-string-anum.js";
 
 import {
   ExactSequenceError,
@@ -1476,10 +1482,11 @@ function ruleFormCheckResearch(): void {
     },0);
     same(checks.length,4+imageCount,"R5 exact generated checker count");
   };
-  const query5=(state:AsetState,bundle:LinkHandle,input:LinkHandle,output:LinkHandle)=>{
+  const query5=(state:AsetState,bundle:LinkHandle,input:LinkHandle,output:LinkHandle,
+    request:LinkHandle=nativeRequest(input,output))=>{
     const members=new Set(state.members);
     const key=F(bundle,F(input,output));
-    activate(members,pair(b.C,selectedChecker5(bundle)),key,nativeRequest(input,output));
+    activate(members,pair(b.C,selectedChecker5(bundle)),key,request);
     const final=exhaust(aset(members));
     const out:LinkHandle[]=[];
     for(const item of activeMemberships(memory,final).filter(v=>v.theory===selectedChecker5(bundle))){
@@ -1565,6 +1572,97 @@ function ruleFormCheckResearch(): void {
     " R4_FIXED_ROLE_CAPTURE=REPRODUCED NATIVE_FRESH_COMPARISON_ROLES=6"+
     " OLD_NEW_SELECTION_COEXIST=PASS EXACT_SCOPE_KEY_FALSIFIER=REPRODUCED"+
     " MUTABLE_SELECTION_PUBLICATION=OPEN");
+
+
+  // R6a: one small actual FORMAL/JSON specimen feeds the accepted R5
+  // research profile. No host reconstruction of its source Rule or query.
+  // This represents an admitted A16-shaped local transformation, not an
+  // unconditional proof of A16 nor the complete FND-07 theorem.
+  const formal6 = `{
+    O : ♂∞,
+    C : ∞♀,
+    L : O->C,
+    U : C->O,
+    Base : (U->L)->O,
+    T : Base♀->♂(Base->C),
+    V : [K,A,B],
+    D : ♂V,
+    P : (K->A)♀->♂(A->B),
+    Q : K->B,
+    I : [Q],
+    Rule : D->(P->I),
+    Admission : T->Rule,
+    Bundle : [Admission],
+    From : (O->C)♀->♂(C->L),
+    To : O->L,
+    Wrong : L->O,
+    Request : ♂(From->((From♀->♂To)->To)),
+    BadRequest : ♂(From->((From♀->♂Wrong)->Wrong)),
+    Witness : Admission♀->♂To
+  }`;
+  const json6 = {
+    O:"♂∞",C:"∞♀",L:"O->C",U:"C->O",Base:"(U->L)->O",
+    T:"Base♀->♂(Base->C)",V:["K","A","B"],D:"♂V",
+    P:"(K->A)♀->♂(A->B)",Q:"K->B",I:["Q"],Rule:"D->(P->I)",
+    Admission:"T->Rule",Bundle:["Admission"],From:"(O->C)♀->♂(C->L)",
+    To:"O->L",Wrong:"L->O",Request:"♂(From->((From♀->♂To)->To))",
+    BadRequest:"♂(From->((From♀->♂Wrong)->Wrong))",Witness:"Admission♀->♂To",
+  };
+  // Generic source profile as in the existing F1 production witness.
+  let cursor=F(at(157),at(158));
+  const fresh6=()=>{cursor=startClose(cursor);return cursor;};
+  const profile6={
+    blockForm:fresh6(),bareForm:fresh6(),bindingForm:fresh6(),bundleForm:fresh6(),
+    itemRole:fresh6(),bareValueRole:fresh6(),bindingNameRole:fresh6(),bindingValueRole:fresh6(),
+    bundleAnchorRole:fresh6(),bundleBodyRole:fresh6(),
+  };
+  const grammar6=materializeNativeSyntaxGrammar(memory,b,{
+    syntaxTag:fresh6(),markerSeed:fresh6(),rules:[
+      {form:profile6.blockForm,fields:[{role:profile6.itemRole,target:"child",min:0,max:null}]},
+      {form:profile6.bareForm,fields:[{role:profile6.bareValueRole,target:"carrier",min:1,max:1}]},
+      {form:profile6.bindingForm,fields:[
+        {role:profile6.bindingNameRole,target:"carrier",min:1,max:1},
+        {role:profile6.bindingValueRole,target:"carrier",min:1,max:1}]},
+      {form:profile6.bundleForm,fields:[
+        {role:profile6.bundleAnchorRole,target:"carrier",min:1,max:1},
+        {role:profile6.bundleBodyRole,target:"child",min:1,max:1}]},
+    ],
+  });
+  const profileRoot6=materializeV015SourceAnetProfile(memory,profile6);
+  const bytes6=new TextEncoder();
+  const f6=compileV015DirectFormalSourceAnet(memory,b,grammar6,profileRoot6,bytes6.encode(formal6));
+  const j6=compileV015DirectJsonSourceAnet(memory,b,grammar6,profileRoot6,bytes6.encode(JSON.stringify(json6)));
+  same(f6.sourceAset,j6.sourceAset,"R6 actual FORMAL and JSON source identity");
+  const den6=denoteV015ResolvedSourceAnet(memory,b,grammar6,profileRoot6,f6.sourceAset);
+  same(den6.members.size,0,"R6 definitions alone do not authorize execution");
+  const get6=(name:string):LinkHandle=>{
+    const carrier=materializeV012StringAnum(memory,b,bytes6.encode(name)).anumLink;
+    const key=materializeV015ContextualNamePath(memory,b,b.R,[carrier],true);
+    const matches=den6.bindings.filter(item=>item.coordinate===null&&item.name===key);
+    same(matches.length,1,"R6 exact selected source definition "+name);
+    return matches[0]!.value;
+  };
+  same(get6("T"),theory,"R6 selected fixture theory coordinate");
+  const bundle6=get6("Bundle"), admission6=get6("Admission");
+  const from6=get6("From"), to6=get6("To"), wrong6=get6("Wrong");
+  same(get6("Request"),nativeRequest(from6,to6),"R6 native request notation");
+  same(get6("BadRequest"),nativeRequest(from6,wrong6),"R6 negative request notation");
+  same(get6("Witness"),F(admission6,to6),"R6 exact witness notation");
+  // Protected selection supplies the source-denoted bundle as one value.
+  // R5 Gamma alone builds source and checking rules from it.
+  const state6=publish5(initial5,bundle6);
+  assertViews5(state6,bundle6,[admission6]);
+  const direct6=step(selectedSource5(bundle6),
+    structuralTheorySnapshot(memory,state6,selectedSource5(bundle6)).map(v=>v.admission),from6);
+  same(direct6.matches,1,"R6 source transformation admitted");
+  setSame(direct6.outputs,[to6],"R6 source Gamma result");
+  const good6=query5(state6,bundle6,from6,to6,get6("Request"));
+  setSame(good6.out,[get6("Witness")],"R6 native checker exact FORMAL witness");
+  setSame(query5(state6,bundle6,from6,wrong6,get6("BadRequest")).out,[],
+    "R6 false transformation has no support");
+  console.log("MTS_R16_FORMAL_SPECIMEN=PASS_SCOPED FORMAL_JSON_SOURCE_IDENTITY=PASS"+
+    " DEFINITION_IS_NOT_ADMISSION=PASS DIRECT_GAMMA=PASS NATIVE_CHECKER=PASS"+
+    " WRONG_RESULT_NO_SUPPORT=PASS FULL_GENERATOR_FORMAL=OPEN FND07_FULL=OPEN");
 
 }
 
