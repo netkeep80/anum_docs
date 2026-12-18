@@ -908,6 +908,54 @@ function lowerPolePattern(raw: string, exact = true): PoleProgram {
   return p;
 }
 
+// Compare (whole,begin), (whole,end), (begin,end) in that order.
+// Equality merges pattern roles before lowering, never the subject values.
+// Maintain vZ as the representative if a class contains the whole Link.
+type PoleRelation = "*" | "=" | "≠";
+function lowerPoleConditions(ops: readonly [PoleRelation, PoleRelation, PoleRelation]): PoleProgram {
+  const edges = [[0, 1], [0, 2], [1, 2]] as const;
+  let slots = ["vZ", "vB", "vE"];
+  edges.forEach(([a, b], i) => {
+    if (ops[i] !== "=") return;
+    const x = slots[a]!, y = slots[b]!, keep = y === "vZ" ? y : x;
+    slots = slots.map(k => k === x || k === y ? keep : k);
+  });
+  const unequal: PoleTest[] = [];
+  edges.forEach(([a, b], i) => {
+    if (ops[i] === "≠") unequal.push([slots[a]!, slots[b]!]);
+  });
+  const p = new PoleProgram();
+  p.select([slots[1]!, slots[2]!], unequal);
+  return p;
+}
+
+// A finite fragment of the table example. Each field is a tagged Link.
+// Repeated labels across positions share a role; field order is structural.
+// The anchor refers to the contextual name itself, not the folded row.
+type PoleField = "x" | "y" | "z";
+function poleRow(h: string, entries: readonly (readonly [PoleField, string])[]): string {
+  return packet(h, entries.map(([role, v]) => frame("Field"+role.toUpperCase(),v)));
+}
+
+function lowerPoleTable(raw: string, data: readonly string[], ints: readonly string[],
+    bind: Partial<Record<PoleField, string>> = {}, project?: PoleField): PoleProgram {
+  const parsed = /^some_table\s*:\s*(some_table)?((?:\{\{\}[xyz]\(int\)\}){1,3})$/u.exec(raw.trim());
+  if (!parsed) throw new Error("unsupported-table");
+  const roles = Array.from(parsed[2]!.matchAll(/\{\{\}([xyz])\(int\)\}/gu), m => m[1] as PoleField);
+  if ((project && !roles.includes(project)) || Object.keys(bind).some(k => !roles.includes(k as PoleField))) {
+    throw new Error("foreign-field");
+  }
+  const value = (k: PoleField) => bind[k] ?? "v" + k.toUpperCase();
+  const shape = poleRow(parsed[1] ?? "vH", roles.map(k => [k, value(k)] as const));
+  let next = frame("Hit", project ? value(project) : shape);
+  for (const k of [...roles].reverse()) next = packet("CheckInt", [value(k), next]);
+  const p = new PoleProgram();
+  p.rule(packet("Scan0", [shape]), next);
+  for (const v of new Set(ints)) p.rule(packet("CheckInt", [v, "vK"]), "vK");
+  data.forEach((v, i) => { p.source["Row"+i] = v; });
+  return p;
+}
+
 // Public input boundary of this experiment: ordinary FORMAL and direct JSON.
 // Both are re-read by the production decoders. No read of Memory.allLinks()
 // or lookup of an admission through the global outgoing index.
@@ -1034,6 +1082,19 @@ function poleChecks(noise: number): void {
   external.select(["vX","vY"], [["vZ","vX"],["vZ","vY"]]);
   setSame(compile(external, inputs).run(), all.filter(z => z !== R && z !== O && z !== C),
     "PAIR includes all four non-root loops");
+  // Independent expected sets from Memory.poles, for every conjunction.
+  // Includes inconsistent and transitively implied constraints.
+  const rels = ["*", "=", "≠"] as const;
+  for (const a of rels) for (const b of rels) for (const c of rels) {
+    const ops = [a, b, c] as const;
+    const expected = all.filter(z => {
+      const {start, end} = memory.poles(z);
+      const eq = [z === start, z === end, start === end];
+      return ops.every((op, i) => op === "*" || (op === "=") === eq[i]);
+    });
+    setSame(compile(lowerPoleConditions(ops), inputs).run(), expected, "pole conditions " + ops.join(","));
+  }
+
   const squares = values.map(x => memory.ensure(x,x));
   setSame(find("()^:()->()").run(), squares, "one slot used twice");
   const different = new PoleProgram();
@@ -1112,36 +1173,42 @@ function poleChecks(noise: number): void {
   }
 
   // Finite family of tagged rows. The name is one structural anchor.
-  // The actual members of Int here are chosen test Links, not a theory of integers.
+  // The chosen test Links for Int do not supply a theory of integers.
   const row = (h: string, x: string, y: string, z: string) =>
-    packet(h, [frame("FieldX",x),frame("FieldY",y),frame("FieldZ",z)]);
-  const table = (h: string, x: string, y: string, z: string, data: string[], project?: string) => {
-    const p = new PoleProgram();
-    const shape = row(h,x,y,z);
-    let next = frame("Hit", project ?? shape);
-    for (const v of [z,y,x]) next = packet("CheckInt", [v,next]);
-    p.rule(packet("Scan0",[shape]),next);
-    for (const v of ["O","C","L"]) p.rule(packet("CheckInt",[v,"vK"]),"vK");
-    data.forEach((value,i) => { p.source["Row"+i] = value; });
-    return compile(p,data.map((_,i) => scan("Row"+i)));
-  };
-  const t = "Table", first = row(t,"O","C","L"), second = row(t,"C","L","O");
+    poleRow(h, [["x",x],["y",y],["z",z]]);
+  const t = "some_table", first = row(t,"O","C","L"), second = row(t,"C","L","O");
   const mixed = row(t,"O","L","L"), switched = row(t,"C","C","O");
   const foreign = row("Other","O","C","L"), repeat = row(t,"O","C","O");
   const rows = [first,second,foreign,row(t,"O","U","L"),
-    packet(t,[frame("FieldY","O"),frame("FieldX","C"),frame("FieldZ","L")])];
-  const any = table("vH","vX","vY","vZ",rows);
+    poleRow(t,[["y","O"],["x","C"],["z","L"]])];
+  const general = "some_table : {{}x(int)}{{}y(int)}{{}z(int)}";
+  const anchored = "some_table : some_table{{}x(int)}{{}y(int)}{{}z(int)}";
+  const ints = ["O","C","L"];
+  const table = (spec: string, data: string[], bind: Partial<Record<PoleField,string>> = {},
+      project?: PoleField, domainInt = ints) => {
+    const p = lowerPoleTable(spec, data, domainInt, bind, project);
+    return compile(p,data.map((_,i) => scan("Row"+i)));
+  };
+  const any = table(general,rows);
   const a = any.get("Row0"), b = any.get("Row1");
   setSame(any.run(),[a,b,any.get("Row2")],"general head, labels and finite domain");
-  setSame(table(t,"vX","vY","vZ",rows).run(),[a,b],"anchored intersection");
-  setSame(table(t,"O","vY","vZ",rows).run(),[a],"restriction");
-  setSame(table(t,"vX","vY","O",rows).run(),[b],"reverse restriction");
-  setSame(table(t,"O","L","vZ",rows).run(),[],"no unselected mix");
-  const other = table(t,"O","L","vZ",[mixed,switched]);
+  setSame(table(anchored,rows).run(),[a,b],"anchored intersection");
+  setSame(table(anchored,rows,{x:"O"}).run(),[a],"restriction");
+  setSame(table(anchored,rows,{z:"O"}).run(),[b],"reverse restriction");
+  setSame(table(anchored,rows,{x:"O",y:"L"}).run(),[],"no unselected mix");
+  const other = table(anchored,[mixed,switched],{x:"O",y:"L"});
   setSame(other.run(),[other.get("Row0")],"same columns, different relation");
-  const eq = table(t,"vX","vY","vX",[first,repeat]);
+  const eq = table(anchored,[first,repeat],{z:"vX"});
   setSame(eq.run(),[eq.get("Row1")],"one binding for x and z");
-  setSame(table(t,"vX","vY","vZ",rows,"vY").run(),[C,L],"projection");
+  setSame(table(anchored,rows,{},"y").run(),[C,L],"projection");
+  setSame(table(anchored,rows,{},undefined,[]).run(),[],"empty Int");
+  setSame(table(anchored,[]).run(),[],"empty relation");
+  const twice = "some_table : some_table{{}x(int)}{{}x(int)}";
+  const duplicates = table(twice,[poleRow(t,[["x","O"],["x","C"]]),poleRow(t,[["x","C"],["x","C"]])]);
+  setSame(duplicates.run(),[duplicates.get("Row1")],"repeated field uses a single value");
+  reject("foreign-field", () => lowerPoleTable(twice,[],ints,{},"y"));
+  reject("unsupported-table", () => lowerPoleTable(anchored.replace("int","unknown"),[],ints));
+
 
   // Finite algebra over a selected relation. Union has two positive paths.
   // Intersection reuses a single argument; composition binds the intermediate
@@ -1169,7 +1236,7 @@ function poleChecks(noise: number): void {
   memory.ensure(syntaxTag,key("O"));
   reject("invalid-source", () => fixed.run());
   console.log("MTS_R16_POLE_PATTERNS=PASS_SCOPED NOISE="+noise+
-    " FORMAL_JSON=ONE_SOURCE MATCHER=GAMMA PAIRS=25 LOOPS=5 DISTINCT_POLES=20"+
+    " FORMAL_JSON=ONE_SOURCE MATCHER=GAMMA PAIRS=25 CONDITION_SYSTEMS=27 LOOPS=5 DISTINCT_POLES=20"+
     " SHARED_BINDINGS=PASS CLAIM=PASS SCOPE=PASS ANCHOR=PASS FINITE_ALGEBRA=PASS B12_COLLISION=REJECTED");
 }
 poleChecks(0);
