@@ -1,3 +1,9 @@
+import { materializeNativeSyntaxGrammar } from "../src/native-syntax-grammar.js";
+import { compileV015DirectFormalSourceAnet } from "../src/v015-direct-formal-source.js";
+import { compileV015DirectJsonSourceAnet } from "../src/v015-direct-json-source.js";
+import { denoteV015ResolvedSourceAnet, materializeV015SourceAnetProfile } from "../src/v015-source-anet.js";
+import { materializeV015ContextualNamePath } from "../src/v015-link-definition.js";
+import { materializeV012StringAnum } from "../src/v012-string-anum.js";
 
 import {
   ExactSequenceError,
@@ -723,6 +729,451 @@ function run(
 }
 
 
+
+// #2444 · research fixture only. Lower bounded position equations to the
+// existing direct sources. Neither the compiler nor the runner matches data.
+type PoleExpr = string | readonly [PoleExpr, PoleExpr];
+type PoleTest = readonly [string, string];
+type PoleSource = Record<string, string | readonly string[]>;
+type PoleInput = { port: "Scan0" | "Make" | "Claim" | "Lookup"; values: string[] };
+
+// F(a,b) has two external poles in every substitution. END(a) and START(b)
+// are proper, opposite one-sided shapes. The outer PAIR therefore cannot
+// collapse. The subject itself still uses ordinary association.
+function frame(a: string, b: string): string {
+  return "((" + a + ")♀->♂(" + b + "))";
+}
+function packet(tag: string, xs: readonly string[]): string {
+  return frame(tag, xs.reduceRight((rest, x) => frame(x, rest), "R"));
+}
+function expression(p: PoleExpr): string {
+  return typeof p === "string" ? p : "(" + expression(p[0]) + "->" + expression(p[1]) + ")";
+}
+
+// Variables use a private, finite source vocabulary. A role is local to
+// its Rule dictionary. Every role in an image must occur in the premise.
+function variables(term: string): string[] {
+  return [...new Set(term.match(/\bv[A-Z0-9]+\b/gu) ?? [])];
+}
+function shapes(b: string, e: string) {
+  return [
+    { term: "R", begin: "R", end: "R", children: [] },
+    { term: "♂" + e, begin: "♂" + e, end: e, children: [e] },
+    { term: b + "♀", begin: b, end: b + "♀", children: [b] },
+    { term: "(" + b + "->" + e + ")", begin: b, end: e, children: [b, e] },
+  ];
+}
+
+class PoleProgram {
+  readonly source: PoleSource = { O: "♂∞", C: "∞♀", L: "O->C", U: "C->O", T: "L->U" };
+  readonly admissions: string[] = [];
+  empty = false;
+  private differenceInstalled = false;
+
+  rule(p: string, ...out: string[]): void {
+    const roles = variables(p);
+    for (const q of out) {
+      if (variables(q).some(v => !roles.includes(v))) throw new Error("unbound result");
+    }
+    const i = this.admissions.length;
+    this.source["V" + i] = roles;
+    this.source["I" + i] = out;
+    this.source["P" + i] = p;
+    this.source["A" + i] = "T->(♂V" + i + "->(P" + i + "->I" + i + "))";
+    this.admissions.push("A" + i);
+  }
+
+  // A positive finite witness of recursive difference. Compare classes first.
+  // Descend only through corresponding external poles. Success returns the
+  // saved continuation. Multiple paths may prove the same answer.
+  private distinct(a: string, b: string, next: string): string {
+    const test = (x: string, y: string, k: string) => packet("Diff", [x, y, k]);
+    if (!this.differenceInstalled) {
+      this.differenceInstalled = true;
+      const left = shapes("vB", "vE"), right = shapes("vF", "vG");
+      left.forEach((s, i) => right.forEach((t, j) => {
+        if (i === 0 && j === 0) return; // identical roots, no witness
+        const outputs = i !== j ? ["vK"] :
+          s.children.map((c, n) => test(c, t.children[n]!, "vK"));
+        this.rule(test(s.term, t.term, "vK"), ...outputs);
+      }));
+    }
+    return test(a, b, next);
+  }
+
+  // A branch for each constructor at each requested position, not a
+  // Cartesian enumeration of possible assignments. Retain the whole Link
+  // and all visited poles; aliased positions share one final Rule role.
+  select(tree: PoleExpr, unequal: readonly PoleTest[] = [], project = "vZ", lookup = false): void {
+    const slots: PoleExpr[] = [tree];
+    const fields = ["vZ"];
+    if (lookup) { slots.push("v1"); fields.push("v1"); }
+    let phase = 0;
+    for (let i = 0; i < slots.length; ++i) {
+      const term = slots[i]!;
+      if (typeof term === "string") continue;
+      const row = fields.map((_, n) => "vN" + n);
+      for (const branch of shapes("vB", "vE")) {
+        row[i] = branch.term;
+        this.rule(packet(lookup && phase === 0 ? "Lookup" : "Scan" + phase, row),
+          packet("Scan" + (phase + 1), [...row, branch.begin, branch.end]));
+      }
+      ++phase;
+      for (const child of term) {
+        fields.push(typeof child === "string" ? child : "vJ" + slots.length);
+        slots.push(child);
+      }
+    }
+    assert(phase > 0, "a selection must expose at least one pair");
+    const result = unequal.reduceRight((k, [a, b]) => this.distinct(a, b, k),
+      frame("Hit", project));
+    this.rule(packet("Scan" + phase, fields), result);
+  }
+
+  // Forward substitution and checking a proposed value use the same tree.
+  // Check equality AFTER construction, including e.g. O->R collapsing to O.
+  instantiate(tree: PoleExpr, args: readonly string[]): void {
+    const image = expression(tree);
+    this.rule(packet("Make", args), frame("Hit", image));
+    this.rule(packet("Claim", [...args, "vZ"]), packet("Equal", ["vZ", image]));
+    this.rule(packet("Equal", ["vX", "vX"]), frame("Hit", "vX"));
+  }
+}
+
+// Experimental input front end, never installed in the v0.15 parser.
+// The only implicit assignments are one slot repeated, or direct order.
+// Local v1, v2, ... denote head positions before any values are known.
+function lowerPolePattern(raw: string, exact = true): PoleProgram {
+  const text = raw.replace(/\s*(?:→|⟼|->)\s*/gu, "->").trim();
+  const p = new PoleProgram();
+  const parts = text.split(":").map(s => s.trim());
+  const head = parts[0]!, body = parts[1] ?? "";
+  if (parts.length === 2 && head === "form(a)" && body === "a{}") {
+    p.select(["v1", "v2"], [], "vZ", true);
+    return p;
+  }
+  if (parts.length === 2 && head === "form(a)(b)" && body === "a->b") {
+    const form: PoleExpr = ["v1", "v2"];
+    p.select(form);
+    p.instantiate(form, ["v1", "v2"]);
+    return p;
+  }
+  if (parts.length === 2 && head === "A" && body === "{}") {
+    p.empty = true;
+    return p;
+  }
+  const literal = /^[ROCLUab]$/u;
+  if (parts.length === 2 && /^([ROCLUab])\{\}$/u.test(head) &&
+      body === "{" + head[0] + "(),...}") {
+    p.select([head[0]!, "v1"]);
+    return p;
+  }
+  if (parts.length === 1 && /^[ROCLUab]\([ROCLUab]?\)$/u.test(head)) {
+    p.select([head[0]!, head.slice(2, -1) || "v1"]);
+    return p;
+  }
+  if (parts.length !== 2 || !/^(?:[A-Za-z]|\(\)|\^[0-9]*)+$/u.test(head)) {
+    throw new Error("unsupported-head");
+  }
+  const slots = Array.from(head.matchAll(/\(\)/gu), (_, i) => "v" + (i + 1));
+  const terms = body.split("->");
+  if (terms.length < 2) throw new Error("expected-poles");
+  const holes = terms.filter(t => t === "()").length;
+  if (holes && (terms.some(t => t.startsWith("(@")) ||
+      (slots.length !== 1 && holes !== slots.length))) throw new Error("ambiguous-position");
+  let next = 0;
+  const tokens = terms.map(term => {
+    if (term === "()") return slots[slots.length === 1 ? 0 : next++]!;
+    const index = /^\(@([1-9][0-9]*)\)$/u.exec(term);
+    if (index) {
+      const slot = slots[Number(index[1]) - 1];
+      if (!slot) throw new Error("foreign-position");
+      return slot;
+    }
+    if (term === head && !slots.length) return "vZ";
+    if (!literal.test(term)) throw new Error("unsupported-term");
+    return term;
+  });
+  const tree = tokens.slice(1).reduce<PoleExpr>((b, e) => [b, e], tokens[0]!);
+  const own = tokens.includes("vZ");
+  if (own && terms.length !== 2) throw new Error("nested-recursion");
+  // Only an explicit self occurrence enables this exact-form convention.
+  // X:O->R is still ordinary construction, even when its value is O.
+  const tests: PoleTest[] = [];
+  if (own && exact) for (const token of tokens) {
+    if (token !== "vZ") tests.push(["vZ", token]);
+  }
+  p.select(tree, tests);
+  if (!own) p.instantiate(tree, slots);
+  return p;
+}
+
+// Public input boundary of this experiment: ordinary FORMAL and direct JSON.
+// Both are re-read by the production decoders. No read of Memory.allLinks()
+// or lookup of an admission through the global outgoing index.
+function poleFixture(noise: number) {
+  const memory = new Memory(), basis = ensureRootBasis(memory);
+  let seed = memory.ensure(basis.U, basis.L);
+  const fresh = () => (seed = memory.ensureStartSelfClosed(seed));
+  for (let i = 0; i < noise; ++i) fresh();
+  const p = {
+    blockForm: fresh(), bareForm: fresh(), bindingForm: fresh(), bundleForm: fresh(),
+    itemRole: fresh(), bareValueRole: fresh(), bindingNameRole: fresh(), bindingValueRole: fresh(),
+    bundleAnchorRole: fresh(), bundleBodyRole: fresh(),
+  };
+  const syntaxTag = fresh();
+  const grammar = materializeNativeSyntaxGrammar(memory, basis, {
+    syntaxTag, markerSeed: fresh(), rules: [
+      {form: p.blockForm, fields: [{role: p.itemRole, target: "child", min: 0, max: null}]},
+      {form: p.bareForm, fields: [{role: p.bareValueRole, target: "carrier", min: 1, max: 1}]},
+      {form: p.bindingForm, fields: [
+        {role: p.bindingNameRole, target: "carrier", min: 1, max: 1},
+        {role: p.bindingValueRole, target: "carrier", min: 1, max: 1}]},
+      {form: p.bundleForm, fields: [
+        {role: p.bundleAnchorRole, target: "carrier", min: 1, max: 1},
+        {role: p.bundleBodyRole, target: "child", min: 1, max: 1}]},
+    ],
+  });
+  const profile = materializeV015SourceAnetProfile(memory, p);
+  const enc = new TextEncoder();
+  const key = (name: string) => materializeV015ContextualNamePath(memory, basis, basis.R,
+    [materializeV012StringAnum(memory, basis, enc.encode(name)).anumLink], true);
+
+  function compile(program: PoleProgram, inputs: readonly PoleInput[]) {
+    const src: PoleSource = { ...program.source, Selected: inputs.map(item => packet(item.port, item.values)),
+      Allowed: program.admissions, Marker: "Hit♀", Question: "U->L" };
+    const text = "{" + (program.empty ? "A:{}," : "") + Object.entries(src).map(([k, v]) =>
+      k + ":" + (typeof v === "string" ? v : "[" + v.join(",") + "]")).join(",") + "}";
+    const json = JSON.stringify(program.empty ? {A:{}, ...src} : src);
+    const f = compileV015DirectFormalSourceAnet(memory, basis, grammar, profile, enc.encode(text));
+    const j = compileV015DirectJsonSourceAnet(memory, basis, grammar, profile, enc.encode(json));
+    same(f.sourceAset, j.sourceAset, "one source ANet");
+    const read = () => denoteV015ResolvedSourceAnet(memory, basis, grammar, profile, f.sourceAset);
+    const den = read();
+    same(den.members.size, 0, "source definitions confer no admission");
+    const get = (name: string) => {
+      const n = key(name);
+      const hits = den.bindings.filter(item => item.coordinate === null && item.name === n);
+      same(hits.length, 1, "selected binding " + name);
+      return hits[0]!.value;
+    };
+    const selected = readExactSequence(memory, get("Selected")).values;
+    const allowed = readExactSequence(memory, get("Allowed")).values;
+    const env = memory.ensure(basis.C, get("T"));
+    const question = get("Question"), marker = get("Marker");
+
+    function run(admit = true, fuel = 32): Set<LinkHandle> {
+      // Revalidate the source at the boundary, including the known B12
+      // carrier/tag collision. Never manufacture an empty answer on failure.
+      read();
+      const members = new Set<LinkHandle>([env, ...(admit ? allowed : [])]);
+      for (const input of selected) {
+        const truth = memory.ensure(question, input);
+        const context = defineContext(memory, env, truth);
+        members.add(truth);
+        members.add(context);
+        members.add(memory.ensure(env, context));
+      }
+      let state = aset(members);
+      same(activeMemberships(memory, state).length, new Set(selected).size, "selected inputs only");
+      for (let i = 0; i < fuel; ++i) {
+        const reaction = gammaStructuralAset(memory, state);
+        state = reaction.after;
+        if (!reaction.quiescent) continue;
+        const answers = new Set<LinkHandle>();
+        for (const truth of currentTruths(memory, state)) {
+          const t = memory.poles(truth);
+          same(t.start, question, "question provenance");
+          const end = memory.poles(t.end);
+          if (end.start !== marker) continue; // unmatched branches stay current
+          const payload = memory.poles(end.end);
+          same(payload.start, end.end, "answer envelope");
+          assert(payload.end !== end.end, "answer has proper START wrapper");
+          answers.add(payload.end);
+        }
+        return answers;
+      }
+      throw new Error("inconclusive: reaction budget exhausted");
+    }
+    return {get, run, text, json};
+  }
+  return {memory, basis, compile, syntaxTag, key};
+}
+
+function poleChecks(noise: number): void {
+  const { memory, basis: {R, O, C, L, U}, compile, syntaxTag, key } = poleFixture(noise);
+  const domain = ["R", "O", "C", "L", "U"];
+  const values = [R, O, C, L, U];
+  const pairs = domain.flatMap(a => domain.map(b => a + "->" + b));
+  const all = values.flatMap(a => values.map(b => memory.ensure(a, b)));
+  same(new Set(all).size, 25, "distinct pair subjects");
+  const scan = (s: string): PoleInput => ({port: "Scan0", values: [s]});
+  const inputs = pairs.map(scan);
+  const find = (spec: string, exact = true) => compile(lowerPolePattern(spec, exact), inputs);
+  const reject = (reason: string, action: () => unknown) => {
+    try { action(); } catch (e) {
+      if (e instanceof Error && e.message === reason) return;
+      throw e;
+    }
+    throw new Error("accepted " + reason);
+  };
+
+  const weak = find("O:O->R", false);
+  setSame(weak.run(), [R,O], "weak start");
+  setSame(weak.run(false), [], "unadmitted definition");
+  setSame(find("R:R→R").run(), [R], "ROOT");
+  setSame(find("O:O->R").run(), [O], "proper START");
+  setSame(find("C:R->C",false).run(), [R,C], "weak end");
+  setSame(find("C:R->C").run(), [C], "proper END");
+  setSame(find("X:O->R").run(), [O], "alias remains ordinary");
+  setSame(find("L:O->C").run(), [L], "ordered poles");
+  setSame(find("U:C->O").run(), [U], "reverse");
+  const open = "()a():()->()";
+  setSame(find(open).run(), all, "independent slots admit identical values");
+  const external = new PoleProgram();
+  external.select(["vX","vY"], [["vZ","vX"],["vZ","vY"]]);
+  setSame(compile(external, inputs).run(), all.filter(z => z !== R && z !== O && z !== C),
+    "PAIR includes all four non-root loops");
+  const squares = values.map(x => memory.ensure(x,x));
+  setSame(find("()^:()->()").run(), squares, "one slot used twice");
+  const different = new PoleProgram();
+  different.select(["vX","vY"], [["vX","vY"]]);
+  const checkDiff = compile(different, inputs);
+  setSame(checkDiff.run(), all.filter(x => !squares.includes(x)), "difference including L vs U");
+  reject("inconclusive: reaction budget exhausted", () => checkDiff.run(true,1));
+
+  // Compose independent constraints in one valuation and prove separation
+  // below equal local classes. The second pair differs only deep on the right.
+  const sep = new PoleProgram();
+  sep.select(["vX","vY"], [["vZ","vX"],["vZ","vY"],["vX","vY"]]);
+  same(compile(sep,inputs).run().size,18,"three pairwise different positions");
+  const deeper = compile(different, [
+    scan("(L->(C->L))->(L->(C->L))"),scan("(L->(C->L))->(L->(C->U))"),
+  ]);
+  const deep = (x: LinkHandle) => memory.ensure(L,memory.ensure(C,x));
+  setSame(deeper.run(), [memory.ensure(deep(L),deep(U))], "positive recursive difference");
+
+  const project = new PoleProgram();
+  project.select(["vX","vX"], [], "vX");
+  setSame(compile(project,inputs).run(),values,"inverse substitution recovers loop arguments");
+  const cube = lowerPolePattern("()^3:()->()->()");
+  const cubes = squares.map((x,i) => memory.ensure(x,values[i]!));
+  setSame(compile(cube,domain.map(a => ({port: "Make" as const, values: [a]}))).run(),cubes,"build cubes");
+  const candidates = [...domain.map(a => a+"->"+a+"->"+a), ...pairs, "C->(C->C)"];
+  setSame(compile(cube,candidates.map(scan)).run(),cubes,"left group only");
+  const check = (args: string[], claim: string) => ({port: "Claim" as const, values: [...args,claim]});
+  setSame(compile(cube,[check(["R"],"R"),check(["C"],"C->(C->C)")]).run(),
+    [R],"verify against a submitted claim");
+  setSame(compile(lowerPolePattern(open),[check(["O","R"],"O"),check(["C","O"],"L")]).run(),
+    [O],"verification after incidence collapse");
+  for (const [body, first, last] of [
+    ["()->a->()", O, C], ["(@2)->a->(@1)", C, O], ["(@1)->a->(@1)", O, O],
+  ] as const) {
+    const infix = lowerPolePattern("()a():" + body);
+    infix.source.a = "L";
+    setSame(compile(infix,[{port: "Make", values: ["O","C"]}]).run(),
+      [memory.ensure(memory.ensure(first,L),last)],"infix " + body);
+  }
+  reject("ambiguous-position", () => lowerPolePattern("()a():()->()->()"));
+  reject("foreign-position", () => lowerPolePattern("()a():(@3)->a"));
+  reject("expected-poles", () => lowerPolePattern("A:B"));
+  reject("unsupported-head", () => lowerPolePattern("a:b:O->C"));
+  reject("ambiguous-position", () => lowerPolePattern("()a():()->(@1)"));
+  reject("unsupported-term", () => lowerPolePattern("()^:()->vZ"));
+  reject("foreign-position", () => lowerPolePattern("()^:(@1)->(@2)"));
+  reject("unbound result", () => new PoleProgram().select(["vX","O"], [], "vY"));
+
+  const empty = compile(lowerPolePattern("A:{}"),inputs);
+  setSame(empty.run(),[],"explicit empty bundle");
+  assert(empty.text.includes("A:{}"),"empty name preserved before denotation");
+  const from = lowerPolePattern("a{} : {a(),...}");
+  from.source.a = "O";
+  const bundle = (items: string[]) => compile(from,items.map(scan)).run();
+  setSame(bundle([]), [], "empty selection");
+  setSame(bundle(["U"]), [], "unrelated");
+  setSame(bundle(["L","L","U"]),[L],"same member twice");
+  setSame(bundle(["L","U","O"]),[L,O],"arbitrary end includes R");
+  setSame(compile(lowerPolePattern("O(R)"),inputs).run(),[O],"fixed R");
+  setSame(compile(lowerPolePattern("O()"),inputs).run(),
+    values.map(x => memory.ensure(O,x)),"open end");
+  const fixed = compile(from,["L","U"].map(scan));
+  memory.ensure(O,memory.ensure(U,U));
+  setSame(fixed.run(),[L],"outside links have no membership");
+
+  const partial = lowerPolePattern("form(a) : a{}");
+  const lookup = (a: string) => compile(partial,
+    pairs.map(z => ({port: "Lookup", values: [z, a]}))).run();
+  const total = lowerPolePattern("form(a)(b):a->b");
+  for (const [i,a] of domain.entries()) {
+    const targets = values.map(x => memory.ensure(values[i]!, x));
+    setSame(lookup(a), targets, "restricted form " + a);
+    setSame(compile(total,domain.map(b => ({port:"Make",values:[a,b]}))).run(),
+      targets, "substitution agrees with restriction on the complete example");
+  }
+
+  // Finite family of tagged rows. The name is one structural anchor.
+  // The actual members of Int here are chosen test Links, not a theory of integers.
+  const row = (h: string, x: string, y: string, z: string) =>
+    packet(h, [frame("FieldX",x),frame("FieldY",y),frame("FieldZ",z)]);
+  const table = (h: string, x: string, y: string, z: string, data: string[], project?: string) => {
+    const p = new PoleProgram();
+    const shape = row(h,x,y,z);
+    let next = frame("Hit", project ?? shape);
+    for (const v of [z,y,x]) next = packet("CheckInt", [v,next]);
+    p.rule(packet("Scan0",[shape]),next);
+    for (const v of ["O","C","L"]) p.rule(packet("CheckInt",[v,"vK"]),"vK");
+    data.forEach((value,i) => { p.source["Row"+i] = value; });
+    return compile(p,data.map((_,i) => scan("Row"+i)));
+  };
+  const t = "Table", first = row(t,"O","C","L"), second = row(t,"C","L","O");
+  const mixed = row(t,"O","L","L"), switched = row(t,"C","C","O");
+  const foreign = row("Other","O","C","L"), repeat = row(t,"O","C","O");
+  const rows = [first,second,foreign,row(t,"O","U","L"),
+    packet(t,[frame("FieldY","O"),frame("FieldX","C"),frame("FieldZ","L")])];
+  const any = table("vH","vX","vY","vZ",rows);
+  const a = any.get("Row0"), b = any.get("Row1");
+  setSame(any.run(),[a,b,any.get("Row2")],"general head, labels and finite domain");
+  setSame(table(t,"vX","vY","vZ",rows).run(),[a,b],"anchored intersection");
+  setSame(table(t,"O","vY","vZ",rows).run(),[a],"restriction");
+  setSame(table(t,"vX","vY","O",rows).run(),[b],"reverse restriction");
+  setSame(table(t,"O","L","vZ",rows).run(),[],"no unselected mix");
+  const other = table(t,"O","L","vZ",[mixed,switched]);
+  setSame(other.run(),[other.get("Row0")],"same columns, different relation");
+  const eq = table(t,"vX","vY","vX",[first,repeat]);
+  setSame(eq.run(),[eq.get("Row1")],"one binding for x and z");
+  setSame(table(t,"vX","vY","vZ",rows,"vY").run(),[C,L],"projection");
+
+  // Finite algebra over a selected relation. Union has two positive paths.
+  // Intersection reuses a single argument; composition binds the intermediate
+  // position once. The second relation is supplied as finite ground facts.
+  const union = new PoleProgram();
+  for (const tag of ["First","Second"]) {
+    union.rule(packet("Scan0",[frame(tag,"vX")]),frame("Hit","vX"));
+  }
+  setSame(compile(union,[frame("First","L"),frame("First","C"),
+    frame("Second","C"),frame("Second","O")].map(scan)).run(),[O,C,L],"union");
+  const intersection = new PoleProgram();
+  for (const right of ["O","C"]) {
+    intersection.rule(packet("Scan0",[right]),frame("Hit",right));
+  }
+  setSame(compile(intersection,["C","L"].map(scan)).run(),[C],"intersection");
+  const composition = new PoleProgram();
+  for (const [middle, end] of [["O","C"],["O","L"],["L","R"]] as const) {
+    composition.rule(packet("Scan0",[frame("vX",middle)]),frame("Hit","(vX->"+end+")"));
+  }
+  setSame(compile(composition,[frame("U","O"),frame("C","L"),frame("O","U")].map(scan)).run(),
+    [memory.ensure(U,C),memory.ensure(U,L),memory.ensure(C,R)],"join then project");
+
+  // Test identity of a protected selection after unrelated physical growth.
+  // Known carrier collision invalidates the unchanged source (fail closed).
+  memory.ensure(syntaxTag,key("O"));
+  reject("invalid-source", () => fixed.run());
+  console.log("MTS_R16_POLE_PATTERNS=PASS_SCOPED NOISE="+noise+
+    " FORMAL_JSON=ONE_SOURCE MATCHER=GAMMA PAIRS=25 LOOPS=5 DISTINCT_POLES=20"+
+    " SHARED_BINDINGS=PASS CLAIM=PASS SCOPE=PASS ANCHOR=PASS FINITE_ALGEBRA=PASS B12_COLLISION=REJECTED");
+}
+poleChecks(0);
+poleChecks(37);
 
 function main(): void {
   const forward = run(false, false);
