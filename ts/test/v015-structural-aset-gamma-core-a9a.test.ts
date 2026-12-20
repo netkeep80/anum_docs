@@ -735,7 +735,7 @@ function run(
 type PoleExpr = string | readonly [PoleExpr, PoleExpr];
 type PoleTest = readonly [string, string];
 type PoleSource = Record<string, string | readonly string[]>;
-type PoleInput = { port: "Scan0" | "Make" | "Claim" | "Lookup"; values: string[] };
+type PoleInput = { port: "Scan0" | "Make" | "Claim" | "Lookup" | "Resolve" | "Change"; values: string[] };
 
 // F(a,b) has two external poles in every substitution. END(a) and START(b)
 // are proper, opposite one-sided shapes. The outer PAIR therefore cannot
@@ -786,7 +786,7 @@ class PoleProgram {
   // A positive finite witness of recursive difference. Compare classes first.
   // Descend only through corresponding external poles. Success returns the
   // saved continuation. Multiple paths may prove the same answer.
-  private distinct(a: string, b: string, next: string): string {
+  distinct(a: string, b: string, next: string): string {
     const test = (x: string, y: string, k: string) => packet("Diff", [x, y, k]);
     if (!this.differenceInstalled) {
       this.differenceInstalled = true;
@@ -992,12 +992,17 @@ function poleFixture(noise: number) {
     const text = "{" + (empty ? "A:{}," : "") + Object.entries(src).map(([k, v]) =>
       k + ":" + (typeof v === "string" ? v : "[" + v.join(",") + "]")).join(",") + "}";
     const json = JSON.stringify(empty ? {A:{}, ...src} : src);
+    const doc = documents(text,json);
+    same(doc.read().members.size, 0, "source definitions confer no admission");
+    return doc;
+  }
+
+  function documents(text: string, json: string) {
     const f = compileV015DirectFormalSourceAnet(memory, basis, grammar, profile, enc.encode(text));
     const j = compileV015DirectJsonSourceAnet(memory, basis, grammar, profile, enc.encode(json));
     same(f.sourceAset, j.sourceAset, "one source ANet");
     const read = () => denoteV015ResolvedSourceAnet(memory, basis, grammar, profile, f.sourceAset);
     const den = read();
-    same(den.members.size, 0, "source definitions confer no admission");
     const get = (name: string) => {
       const n = key(name);
       const hits = den.bindings.filter(item => item.coordinate === null && item.name === n);
@@ -1137,7 +1142,7 @@ function poleFixture(noise: number) {
     return {open,run};
   }
   return {memory, basis, compile, syntaxTag, key, prepareClaim, submission,
-    freezeSource, grammar, forms: p};
+    freezeSource, grammar, forms: p, source, documents};
 }
 
 function poleChecks(noise: number): void {
@@ -1578,6 +1583,198 @@ function snapshotChecks(noise: number): void {
 }
 snapshotChecks(0);
 snapshotChecks(37);
+
+// #2444 2a: first distinguish the resolved value from the reference, then
+// operate on explicit finite definition bundles with ordinary Rules.
+// The selected data are provided in FORMAL/JSON; no Rule per binding, no
+// new source grammar, and no host-side matching or definition update.
+function definitionChecks(noise: number): void {
+  const {memory, basis: {R,O,C,L,U}, compile, source, documents, key} = poleFixture(noise);
+  const base = new PoleProgram().source;
+  const a = source({...base, Root:"∞", Alias:"O->R"});
+  setSame([a.get("Root"),a.get("O"),a.get("C"),a.get("L"),a.get("U")],[R,O,C,L,U],"basis");
+  same(memory.poles(R).start,R,"root start");
+  same(memory.poles(R).end,R,"root end");
+  same(memory.poles(O).start,O,"O self");
+  same(memory.poles(O).end,R,"O external end");
+  same(memory.poles(C).start,R,"C external start");
+  same(memory.poles(C).end,C,"C self");
+  same(memory.ensure(O,C),L,"L formation");
+  same(memory.ensure(C,O),U,"U formation");
+  same(a.get("Alias"),O,"ordinary alias value");
+  assert(key("Alias") !== O,"alias name is not its value");
+  assert(new Set([R,O,C,L,U]).size===5,"five distinct basis Links");
+
+  const resolved = (x: string, body: string) => source({...base,X:x,F:body});
+  const firstO = resolved("O","X"), secondO = resolved("O","X->R");
+  same(firstO.sourceAset,secondO.sourceAset,"resolved source loses expression difference at O");
+  same(firstO.get("F"),O,"X at O");
+  same(secondO.get("F"),O,"X->R at O");
+  const firstC = resolved("C","X"), secondC = resolved("C","X->R");
+  same(firstC.get("F"),C,"X at C");
+  same(secondC.get("F"),memory.ensure(C,R),"X->R at C");
+  assert(firstC.sourceAset!==secondC.sourceAset,"after substitution distinction is visible");
+
+  // Save a role as an ordinary head-position Link independently of its
+  // current value. The same template is evaluated at both O and C.
+  const role = frame(":Head",":First"), otherRole = frame(":Head",":Second");
+  const v = (body: string) => {
+    const p = new PoleProgram();
+    p.source.vX = role;
+    p.rule(packet("Make",["vX"]),frame("Hit",body));
+    return p;
+  };
+  const make = (p: PoleProgram, ...values: string[]) =>
+    compile(p,[{port:"Make",values}]);
+  const identity = v("vX"), closing = v("vX->R");
+  const io = make(identity,"O"), co = make(closing,"O");
+  const ic = make(identity,"C"), cc = make(closing,"C");
+  assert(io.get("I0") !== co.get("I0"),"distinct unevaluated images");
+  same(io.get("I0"),ic.get("I0"),"identity image stable");
+  same(co.get("I0"),cc.get("I0"),"closing image stable");
+  setSame(io.run(),[O],"identity at O");
+  setSame(co.run(),[O],"closing at O");
+  setSame(ic.run(),[C],"identity at C");
+  setSame(cc.run(),[memory.ensure(C,R)],"closing at C");
+
+  const protectedConstant = v(frame("vX",":X"));
+  const pair = new PoleProgram();
+  pair.source.vX = role; pair.source.vY = otherRole;
+  pair.rule(packet("Make",["vX","vY"]),frame("Hit",frame("vY","vX")));
+  const eq = make(pair,"O","O"), neq = make(pair,"O","C");
+  assert(eq.get("vX") !== eq.get("vY"),"head roles survive equal arguments");
+  const packed = (x: LinkHandle,y: LinkHandle) =>
+    memory.ensure(memory.ensureEndSelfClosed(x),memory.ensureStartSelfClosed(y));
+  setSame(eq.run(),[packed(O,O)],"equal arguments");
+  setSame(neq.run(),[packed(C,O)],"permuted independent roles");
+  setSame(make(pair,"O").run(),[],"missing argument");
+  setSame(make(protectedConstant,"C").run(),[packed(C,key("X"))],"constant reference is protected");
+  const repeated = new PoleProgram(); repeated.source.vX = role;
+  repeated.rule(packet("Make",["vX","vX"]),frame("Hit","vX"));
+  setSame(make(repeated,"O","O").run(),[O],"one repeated position");
+  setSame(make(repeated,"O","C").run(),[],"inconsistent repeated position");
+
+  // Original direct source resolves a bundle head to its value. Explicit
+  // contextual-name heads retain the distinctions with the same parser.
+  const nested = (left: string,right?: string) => {
+    const entries = {...base,P:"O",Q:"O"};
+    const children = right===undefined ? {[left]:{x:"L"}} :
+      {[left]:{x:"L"},[right]:{x:"U"}};
+    const body = Object.entries(children).map(([k,v])=>k+":{x:"+v.x+"}").join(",");
+    return documents("{"+Object.entries(entries).map(([k,v])=>k+":"+v).join(",")+
+      ",A:{"+body+"}}",JSON.stringify({...entries,A:children}));
+  };
+  const collapsed = nested("P","Q"), swapped = nested("Q","P");
+  same(collapsed.sourceAset,swapped.sourceAset,"resolved anchor collapse");
+  const explicit = nested(":P",":Q"), exchanged = nested(":Q",":P");
+  assert(explicit.sourceAset!==exchanged.sourceAset,"reference anchors survive");
+  const A = key("A"), P = key("P"), Q = key("Q"), x = key("x");
+  const px = memory.ensure(memory.ensure(A,P),x), qx = memory.ensure(memory.ensure(A,Q),x);
+  const zx = memory.ensure(memory.ensure(A,O),x);
+  const observeAt = (doc: ReturnType<typeof nested>, coordinate: LinkHandle) =>
+    doc.read().bindings.filter(b=>b.coordinate===coordinate).map(b=>b.value);
+  setSame(observeAt(collapsed,zx),[L,U],"collapsed continuation");
+  setSame(observeAt(explicit,px),[L],"P continuation");
+  setSame(observeAt(explicit,qx),[U],"Q continuation");
+  setSame(observeAt(exchanged,px),[U],"P after exchange");
+  setSame(observeAt(exchanged,qx),[L],"Q after exchange");
+  const absent = nested(":P");
+  setSame(observeAt(absent,qx),[],"absent continuation stays absent");
+  const path = source({...base,Path:":A:P:x",Coordinate:"(:A)->(:P)->(:x)"});
+  same(path.get("Coordinate"),px,"explicit nested coordinate");
+  assert(path.get("Path")!==px,"qualified path codec is a distinct representation");
+
+  // D is an explicit finite list of ordinary defining Links r->v.
+  // Frame only encodes list positions; the data element is the Link itself.
+  const list = (...values: string[]) => values.reduceRight((t,v)=>frame(v,t),"R");
+  const PRef = ":P", QRef = ":Q";
+  const PPath = "((:A)->(:P))->(:x)", QPath = "((:A)->(:Q))->(:x)";
+  const def = (r: string,v: string) => "("+r+")->("+v+")";
+  const d0 = [def(PRef,"O"),def(QRef,"O"),def(PPath,"L"),def(QPath,"U"),def(PRef,"O")];
+  const d1 = [def(PRef,"C"),def(QRef,"O"),def(PPath,"L"),def(QPath,"U"),def(PRef,"C")];
+  const p = new PoleProgram();
+  const resolve = (r: string,t: string) => packet("Resolve",[r,t]);
+  const checkD = (r: string,s: string,t: string) => packet("CheckD",[r,s,t]);
+  const walkD = (r: string,t: string) => packet("WalkD",[r,t]);
+  p.rule(resolve("vK","vS"),checkD("vK","vS","vS"));
+  p.rule(checkD("vK","vS",frame("vD","vT")),checkD("vK","vS","vT"));
+  p.rule(checkD("vK","vS","R"),walkD("vK","vS"));
+  p.rule(walkD("vK",frame("vD","vT")),packet("Lookup",["vD","vK"]),walkD("vK","vT"));
+  p.rule(walkD("vK","R"));
+  p.select(["v1","v2"],[],"vZ",true);
+
+  // The change is a candidate operation on one selected coordinate.
+  // All supplied contributions must agree, every selected definition of
+  // that coordinate must have the stated old value, and it must occur.
+  // Rebuild retains every unrelated record; only a complete list emits Hit.
+  const change = (...x: string[]) => packet("Change",x);
+  const agree = (...x: string[]) => packet("Agree",x);
+  const rebuild = (...x: string[]) => packet("Rebuild",x);
+  const handle = (...x: string[]) => packet("OnDefinition",x);
+  const reverse = (...x: string[]) => packet("ReverseD",x);
+  p.rule(change("vK","vOLD","vNEW","vS",frame(frame("vK","vNEW"),"vT")),
+    agree("vK","vOLD","vNEW","vS","vT"));
+  p.rule(agree("vK","vOLD","vNEW","vS",frame(frame("vK","vNEW"),"vT")),
+    agree("vK","vOLD","vNEW","vS","vT"));
+  p.rule(agree("vK","vOLD","vNEW","vS","R"),rebuild("vK","vOLD","vNEW","vS","R","NotFound"));
+  for (const shape of shapes("vB","vE")) {
+    p.rule(rebuild("vK","vOLD","vNEW",frame(shape.term,"vT"),"vACC","vSEEN"),
+      handle("vK","vOLD","vNEW",shape.term,shape.begin,shape.end,"vT","vACC","vSEEN"));
+  }
+  p.rule(handle("vK","vOLD","vNEW","vD","vK","vOLD","vT","vACC","vSEEN"),
+    rebuild("vK","vOLD","vNEW","vT",frame("vK->vNEW","vACC"),"Found"));
+  p.rule(handle("vK","vOLD","vNEW","vD","vREF","vVAL","vT","vACC","vSEEN"),
+    p.distinct("vK","vREF",rebuild("vK","vOLD","vNEW","vT",frame("vD","vACC"),"vSEEN")));
+  p.rule(rebuild("vK","vOLD","vNEW","R","vACC","Found"),reverse("vACC","R"));
+  p.rule(reverse(frame("vD","vT"),"vACC"),reverse("vT",frame("vD","vACC")));
+  p.rule(reverse("R","vACC"),frame("Hit","vACC"));
+
+  const query = (records: readonly string[], ref: string) => {
+    p.source.D = list(...records); p.source.Target = ref;
+    return compile(p,[{port:"Resolve",values:["Target","D"]}]).run(true,128);
+  };
+  const expectDef = (records: readonly string[],ref: string,name: LinkHandle,values: LinkHandle[]) =>
+    setSame(query(records,ref),values.map(v=>memory.ensure(name,v)),"definition lookup "+ref);
+  for (const [records,pv] of [[d0,O],[d1,C]] as const) {
+    expectDef(records,PRef,P,[pv]); expectDef(records,QRef,Q,[O]);
+    expectDef(records,PPath,px,[L]); expectDef(records,QPath,qx,[U]);
+  }
+  expectDef(d0.filter(d=>d!==def(QPath,"U")),QPath,qx,[]);
+  expectDef([],PRef,P,[]);
+  expectDef([...d0,def(PRef,"C")],PRef,P,[O,C]);
+
+  const modify = (records: readonly string[], proposals: readonly string[], ref=PRef,
+      old="O", next="C", tail="R") => {
+    p.source.Target=ref; p.source.Old=old; p.source.Next=next;
+    p.source.D=records.reduceRight((t,v)=>frame(v,t),tail);
+    p.source.Proposals=list(...proposals);
+    p.source.Expected=list(...d1);
+    const doc=compile(p,[{port:"Change",values:["Target","Old","Next","D","Proposals"]}]);
+    return {answers:doc.run(true,512),expected:doc.get("Expected")};
+  };
+  const proposal = frame(PRef,"C");
+  const one=modify(d0,[proposal]);
+  setSame(one.answers,[one.expected],"complete native replacement");
+  const agreed=modify(d0,[proposal,proposal]);
+  setSame(agreed.answers,[one.expected],"all repeated contributions agree");
+  same(modify(d0,[]).answers.size,0,"no contribution");
+  same(modify(d0,[proposal,frame(PRef,"L")]).answers.size,0,"conflicting contribution");
+  same(modify(d0,[proposal,frame(QRef,"C")]).answers.size,0,"foreign contribution");
+  same(modify([...d0,def(PRef,"C")],[proposal]).answers.size,0,"conflicting old value");
+  same(modify(d0,[proposal],PRef,"C").answers.size,0,"incorrect prior value");
+  same(modify(d0.filter(d=>d!==def(PRef,"O")),[proposal]).answers.size,0,"absent definition");
+  same(modify(d0,[proposal],PRef,"O","C","C").answers.size,0,"malformed tail");
+  setSame(modify(d0,[proposal,proposal]).answers,[one.expected],"prior selection remains reusable");
+
+  console.log("MTS_R16_DEFINITIONS=PASS_SCOPED NOISE="+noise+
+    " BASIS=PASS EARLY_COLLAPSE=REPRODUCED ROLE_SUBSTITUTION=PASS CONSTANT=PASS"+
+    " ANCHOR_COLLAPSE=REPRODUCED EXPLICIT_REFERENCE=PASS ABSENCE=PASS"+
+    " LOOKUP=COMPLETE AGREEMENT=PASS REPLACEMENT=PASS CONFLICT=NO_RESULT"+
+    " PATH_COORDINATE_DISTINCT=PASS AUTHORITY_SELECTION=EXTERNAL");
+}
+definitionChecks(0);
+definitionChecks(37);
+
 
 
 poleChecks(0);
