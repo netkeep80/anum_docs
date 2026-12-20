@@ -1010,7 +1010,7 @@ function poleFixture(noise: number) {
     const env = memory.ensure(basis.C, get("T"));
     const question = get("Question"), marker = get("Marker");
 
-    function run(admit = true, fuel = 32): Set<LinkHandle> {
+    function run(admit = true, fuel = 32, firstMatches?: number): Set<LinkHandle> {
       // Revalidate the source at the boundary, including the known B12
       // carrier/tag collision. Never manufacture an empty answer on failure.
       read();
@@ -1026,6 +1026,9 @@ function poleFixture(noise: number) {
       same(activeMemberships(memory, state).length, new Set(selected).size, "selected inputs only");
       for (let i = 0; i < fuel; ++i) {
         const reaction = gammaStructuralAset(memory, state);
+        if (i === 0 && firstMatches !== undefined) {
+          same(reaction.rawRuleMatches, firstMatches, "first transition match count");
+        }
         state = reaction.after;
         if (!reaction.quiescent) continue;
         const answers = new Set<LinkHandle>();
@@ -1239,6 +1242,71 @@ function poleChecks(noise: number): void {
     " FORMAL_JSON=ONE_SOURCE MATCHER=GAMMA PAIRS=25 CONDITION_SYSTEMS=27 LOOPS=5 DISTINCT_POLES=20"+
     " SHARED_BINDINGS=PASS CLAIM=PASS SCOPE=PASS ANCHOR=PASS FINITE_ALGEBRA=PASS B12_COLLISION=REJECTED");
 }
+// #2444. The launch snapshot supplies the first field of Claim. Only the
+// second field is submitted. Matching both copies in one Rule binds one
+// valuation, including the tail of the list. No rule is generated per member.
+function scopeChecks(noise: number): void {
+  const {memory, basis: {O,C,L,U}, compile, syntaxTag, key} = poleFixture(noise);
+  const p = new PoleProgram();
+  const slot = (k: string, h: string, i: string) => frame(k, frame(h, i));
+  const first = slot("L","C","O"), second = slot("L","C","C");
+  const head = (a: string, b: string) => frame(frame(first,a), frame(second,b));
+  const request = (h: string, r: string, s: string) => packet("Request",[h,r,s]);
+  const walk = (a: string, s: string) => packet("Walk",[a,s]);
+  for (const [position, value] of [[first,"vA"],[second,"vB"]] as const) {
+    const q = request(head("vA","vB"), position, "vS");
+    p.rule(packet("Claim",[q,q]), walk(value,"vS"));
+  }
+  p.rule(walk("vA",frame("vX","vT")), packet("Lookup",["vX","vA"]), walk("vA","vT"));
+  p.rule(walk("vA","R"));
+  p.select(["v1","v2"], [], "vZ", true);
+
+  const list = (...xs: string[]) => xs.reduceRight((t,x) => frame(x,t), "R");
+  const h = head("O","C"), s = list("L","U","O");
+  const start = request(h,first,s);
+  function trial(expected: string, submitted = expected) {
+    return compile(p,[{port:"Claim",values:[expected,submitted]}]);
+  }
+  const fixed = trial(start);
+  const uu = memory.ensure(U,U);
+  same(memory.find(O,uu),undefined,"new subject initially absent");
+  setSame(fixed.run(true,32,1),[L,O],"selected at start");
+  const z = memory.ensure(O,uu);
+  setSame(fixed.run(true,32,1),[L,O],"physical growth");
+  const wider = request(h,first,list("L","U","O","O->(U->U)"));
+  const other = request(h,second,s);
+  setSame(trial(wider).run(true,32,1),[L,O,z],"explicit extension");
+  setSame(fixed.run(true,32,1),[L,O],"previous selection unchanged");
+  setSame(trial(other).run(true,32,1),[U],"second occurrence");
+  setSame(trial(request(head("O","O"),second,s)).run(true,32,1),[L,O],"same value");
+  setSame(trial(request(h,first,list("O","L","L","U"))).run(true,32,1),[L,O],"set projection");
+  setSame(trial(request(h,first,"R")).run(true,32,1),[],"accepted empty list");
+  setSame(fixed.run(false,32,0),[],"admission withheld");
+
+  // A raw internal start really can emit Z. Under Claim it is just data.
+  const forged = ["O->(U->U)","O"];
+  setSame(compile(p,[{port:"Lookup",values:forged}]).run(),[z],"unprotected phase");
+  const inner = packet("Lookup",forged);
+  for (const bad of [inner, walk("O",s), frame("Hit","O"), wider, other,
+    request(h,slot("U","C","O"),s), request(h,slot("L","O","O"),s),
+    request(h,slot("L","C","U"),s), request(head("C","O"),first,s)]) {
+    setSame(trial(start,bad).run(true,32,0),[],"rejected before traversal");
+  }
+  for (const bad of [inner, request(h,slot("U","C","O"),s)]) {
+    setSame(trial(bad).run(true,32,0),[],"equal fields alone are insufficient");
+  }
+  // Existing reader still sees arbitrary outgoing SyntaxTag pairs.
+  memory.ensure(syntaxTag,key("O"));
+  let failure = "";
+  try { fixed.run(); } catch (e) { if (e instanceof Error) failure = e.message; }
+  same(failure,"invalid-source","B12 collision remains a read error");
+  console.log("MTS_R16_SCOPE=PASS_SCOPED NOISE="+noise+
+    " ENTRY=ONE_CLAIM RAW_INNER_START=REPRODUCED SUBMITTED_INNER=REJECTED"+
+    " ADDED_OUTSIDE=STABLE EXPLICIT_EXTENSION=PASS B12=INVALID_SOURCE BOOTSTRAP=OPEN");
+}
+scopeChecks(0);
+scopeChecks(37);
+
 poleChecks(0);
 poleChecks(37);
 
