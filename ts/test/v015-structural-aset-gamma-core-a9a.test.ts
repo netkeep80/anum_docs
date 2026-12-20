@@ -1,3 +1,4 @@
+import { RecursiveLinkIdentityProofReplayError, replayRecursiveLinkIdentityProofAset } from "../src/recursive-link-identity-proof.js";
 import { materializeNativeSyntaxGrammar, readSyntaxAsetWithNativeGrammar } from "../src/native-syntax-grammar.js";
 import { compileV015DirectFormalSourceAnet } from "../src/v015-direct-formal-source.js";
 import { compileV015DirectJsonSourceAnet } from "../src/v015-direct-json-source.js";
@@ -1774,6 +1775,44 @@ function definitionChecks(noise: number): void {
 }
 definitionChecks(0);
 definitionChecks(37);
+
+// #1912 2b: direct FORMAL/JSON certificate specimens for the accepted
+// recursive identity reader. This is kernel realization, not a proof of
+// the independent A1 or FND-13 premises.
+function foundationCertificates(noise: number): void {
+  const {memory, basis: {R,O,C,L,U}, source} = poleFixture(noise);
+  const a = source({...new PoleProgram().source,
+    Empty: [], WR: "(R->R)->Empty", One: ["WR"],
+    WO: "(O->O)->One", WC: "(C->C)->One",
+    LR: ["WO","WC"], RL: ["WC","WO"],
+    WL: "(L->L)->LR", WU: "(U->U)->RL",
+    Missing: "(L->L)->One", Swapped: "(L->L)->RL",
+    WrongShape: "(O->C)->One", WrongRoot: "(R->R)->One",
+  });
+  same(a.get("WR"),R,"full-self certificate");
+  const count = memory.linkCount;
+  for (const [name, x] of [["WR",R],["WO",O],["WC",C],["WL",L],["WU",U]] as const) {
+    const result = replayRecursiveLinkIdentityProofAset(memory,a.get(name));
+    same(result.left,x,"certificate subject "+name);
+    same(result.right,x,"certificate object "+name);
+  }
+  for (const [name, code] of [
+    ["Missing","child-arity-mismatch"],["Swapped","child-claim-mismatch"],
+    ["WrongShape","closure-shape-mismatch"],["WrongRoot","invalid-root-base"],
+  ] as const) {
+    let rejected = false;
+    try { replayRecursiveLinkIdentityProofAset(memory,a.get(name)); }
+    catch (e) { rejected = e instanceof RecursiveLinkIdentityProofReplayError && e.code===code; }
+    assert(rejected,"certificate must reject "+name+" with "+code);
+  }
+  same(memory.linkCount,count,"certificate replay is read-only");
+  console.log("MTS_R16_FOUNDATION_CERTIFICATES=PASS_SCOPED NOISE="+noise+
+    " FORMAL_JSON=ONE_SOURCE R_O_C_L_U=PASS MISSING=REJECT SWAPPED=REJECT SHAPE=REJECT ROOT=REJECT"+
+    " REPLAY=READ_ONLY A1_FND13=EXTERNAL_PREMISES KERNEL=NOT_INDEPENDENT");
+}
+foundationCertificates(0);
+foundationCertificates(37);
+
 
 
 
