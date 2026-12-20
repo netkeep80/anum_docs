@@ -1,4 +1,4 @@
-import { materializeNativeSyntaxGrammar } from "../src/native-syntax-grammar.js";
+import { materializeNativeSyntaxGrammar, readSyntaxAsetWithNativeGrammar } from "../src/native-syntax-grammar.js";
 import { compileV015DirectFormalSourceAnet } from "../src/v015-direct-formal-source.js";
 import { compileV015DirectJsonSourceAnet } from "../src/v015-direct-json-source.js";
 import { denoteV015ResolvedSourceAnet, materializeV015SourceAnetProfile } from "../src/v015-source-anet.js";
@@ -984,8 +984,9 @@ function poleFixture(noise: number) {
   });
   const profile = materializeV015SourceAnetProfile(memory, p);
   const enc = new TextEncoder();
-  const key = (name: string) => materializeV015ContextualNamePath(memory, basis, basis.R,
-    [materializeV012StringAnum(memory, basis, enc.encode(name)).anumLink], true);
+  const keyIn = (m: Memory, b: typeof basis, name: string) => materializeV015ContextualNamePath(m, b, b.R,
+    [materializeV012StringAnum(m, b, enc.encode(name)).anumLink], true);
+  const key = (name: string) => keyIn(memory,basis,name);
 
   function source(src: PoleSource, empty = false) {
     const text = "{" + (empty ? "A:{}," : "") + Object.entries(src).map(([k, v]) =>
@@ -1008,7 +1009,7 @@ function poleFixture(noise: number) {
 
   // Inspect Γ's actual endpoint/currentness and closure evidence before
   // projecting Hit values. A stalled Check is distinct from a closed Walk.
-  function observe(env: LinkHandle, allowed: readonly LinkHandle[], question: LinkHandle,
+  function observe(memory: Memory, env: LinkHandle, allowed: readonly LinkHandle[], question: LinkHandle,
       marker: LinkHandle, selected: readonly LinkHandle[], fuel = 32, firstMatches?: number) {
     const members = new Set<LinkHandle>([env, ...allowed]);
     for (const input of selected) {
@@ -1059,7 +1060,7 @@ function poleFixture(noise: number) {
     function run(admit = true, fuel = 32, firstMatches?: number): Set<LinkHandle> {
       // Current B12 boundary; preserve the read failure as a failure.
       src.read();
-      return observe(env, admit ? allowed : [], question, marker, selected, fuel, firstMatches).answers;
+      return observe(memory, env, admit ? allowed : [], question, marker, selected, fuel, firstMatches).answers;
     }
     return {...src, run};
   }
@@ -1079,7 +1080,7 @@ function poleFixture(noise: number) {
       // comparison with Expected, parsing of phases or authority from value.
       launch.read();
       const input = instantiateV013StructuralTemplate(memory, entry, [{role, value}]);
-      return observe(env, admit ? allowed : [], question, marker, [input], fuel, firstMatches);
+      return observe(memory, env, admit ? allowed : [], question, marker, [input], fuel, firstMatches);
     }
     return {run, launch, env, question, allowed, entry, role};
   }
@@ -1087,7 +1088,56 @@ function poleFixture(noise: number) {
   function submission(value: string, other: PoleSource = {}) {
     return source({...new PoleProgram().source, ...other, Submitted: value});
   }
-  return {memory, basis, compile, syntaxTag, key, prepareClaim, submission};
+  // Reference experiment: retain the complete finite carrier at selection,
+  // including every SyntaxTag edge visible at that time. The existing
+  // topology codec and accepted reader remain unchanged. No post-selection
+  // filtering by tag, kind, name, or validity of a competing source.
+  function freezeSource(sourceAset: LinkHandle) {
+    const frozen = exportCanonicalTopology(memory);
+    const coordinate = (h: LinkHandle) => {
+      const c = frozen.coordinates.get(h);
+      assert(c !== undefined, "selected source coordinate");
+      return c;
+    };
+    const roots = [sourceAset, grammar, profile].map(coordinate);
+    function open() {
+      const restored = restoreTopology(frozen.topology);
+      const canonical = exportCanonicalTopology(restored);
+      same(JSON.stringify(canonical.topology),JSON.stringify(frozen.topology),
+        "complete frozen topology restored");
+      const byCoordinate = new Map([...canonical.coordinates].map(([h,c]) => [c,h]));
+      const lookup = (c: number) => {
+        const h = byCoordinate.get(c);
+        assert(h !== undefined, "restored source coordinate");
+        return h;
+      };
+      const [sourceRoot, grammarRoot, profileRoot] = roots.map(lookup) as
+        [LinkHandle, LinkHandle, LinkHandle];
+      const b = ensureRootBasis(restored);
+      const syntax = () => readSyntaxAsetWithNativeGrammar(restored,b,grammarRoot,sourceRoot);
+      const den = () => denoteV015ResolvedSourceAnet(restored,b,grammarRoot,profileRoot,sourceRoot);
+      return {restored, b, syntax, den, map: (h: LinkHandle) => lookup(coordinate(h))};
+    }
+    // Validate before a snapshot is allowed to be selected. Reopen reads
+    // the actual restored source, not a cached denotation.
+    open().den();
+    function run() {
+      const selected = open(), den = selected.den();
+      const get = (name: string) => {
+        const n = keyIn(selected.restored,selected.b,name);
+        const hits = den.bindings.filter(item => item.coordinate === null && item.name === n);
+        same(hits.length,1,"frozen source binding");
+        return hits[0]!.value;
+      };
+      const observation = observe(selected.restored,selected.restored.ensure(selected.b.C,get("T")),
+        readExactSequence(selected.restored,get("Allowed")).values,get("Question"),get("Marker"),
+        readExactSequence(selected.restored,get("Selected")).values);
+      return {...selected, observation, denotation: den};
+    }
+    return {open,run};
+  }
+  return {memory, basis, compile, syntaxTag, key, prepareClaim, submission,
+    freezeSource, grammar, forms: p};
 }
 
 function poleChecks(noise: number): void {
@@ -1402,6 +1452,133 @@ function scopeChecks(noise: number): void {
 }
 scopeChecks(0);
 scopeChecks(37);
+
+// #2444 1v: read B12 in the selected finite carrier and the current carrier.
+// A full selected-carrier snapshot is a reference model, not a proposed
+// runtime storage strategy. Test the same existing validator and Γ.
+function snapshotChecks(noise: number): void {
+  const {memory, basis: {R,O,C,L,U}, compile, syntaxTag, key, freezeSource, grammar,
+    forms} = poleFixture(noise);
+  const p = new PoleProgram();
+  p.rule(packet("Scan0",["O"]),frame("Hit","L"));
+  const doc = compile(p,[{port:"Scan0",values:["O"]}]);
+  const empty = compile(p,[]);
+  const frozen = freezeSource(doc.sourceAset), frozenEmpty = freezeSource(empty.sourceAset);
+  const expected = doc.run(), originalDen = doc.read();
+  const originalSyntax = readSyntaxAsetWithNativeGrammar(memory,{R,O,C,L,U},grammar,doc.sourceAset);
+  setSame(expected,[L],"selected document before growth");
+  const checkSelected = () => {
+    const reopened = frozen.run();
+    setSame(reopened.observation.answers,[reopened.map(L)],"frozen result");
+    same(reopened.observation.pending.size,0,"frozen result complete");
+    const syntax = reopened.syntax();
+    same(syntax.root,reopened.map(originalSyntax.root),"same selected syntax root");
+    same(syntax.occurrences.length,originalSyntax.occurrences.length,"same occurrence count");
+    syntax.occurrences.forEach((o,i) => {
+      const expected = originalSyntax.occurrences[i]!;
+      same(o.occurrence,reopened.map(expected.occurrence),"same occurrence");
+      same(o.kind,reopened.map(expected.kind),"same occurrence kind");
+      same(o.fields.length,expected.fields.length,"same field count");
+      o.fields.forEach((f,j) => {
+        same(f.role,reopened.map(expected.fields[j]!.role),"same field role");
+        same(f.value,reopened.map(expected.fields[j]!.value),"same field value");
+      });
+    });
+    setSame(reopened.denotation.members,[...originalDen.members].map(reopened.map),"same denoted members");
+    same(reopened.denotation.bindings.length,originalDen.bindings.length,"same binding count");
+    reopened.denotation.bindings.forEach((b,i) => {
+      const expected = originalDen.bindings[i]!;
+      same(b.coordinate,expected.coordinate === null ? null : reopened.map(expected.coordinate),"same coordinate");
+      same(b.name,reopened.map(expected.name),"same binding name");
+      same(b.value,reopened.map(expected.value),"same binding value");
+    });
+    const again = frozenEmpty.run();
+    same(again.observation.answers.size,0,"selected empty source");
+    same(again.observation.pending.size,0,"empty source complete");
+    same(again.observation.initial.members.size,again.observation.final.members.size,"empty source stable");
+  };
+  checkSelected();
+  memory.ensure(L,L);
+  setSame(doc.run(),[L],"ordinary physical growth");
+  checkSelected();
+
+  // An ordinary structural rule forms a pair. It knows nothing of source
+  // syntax. The exact same reader must see that new fact in the live carrier.
+  const carrier = key("O");
+  same(memory.find(syntaxTag,carrier),undefined,"pair absent at selection");
+  const wrap = (a: LinkHandle, b: LinkHandle) =>
+    memory.ensure(memory.ensureEndSelfClosed(a),memory.ensureStartSelfClosed(b));
+  const x = memory.ensureStartSelfClosed(memory.ensure(U,L));
+  const y = memory.ensureEndSelfClosed(memory.ensure(L,U));
+  const rule = defineRule(memory,[x,y],wrap(x,y),[memory.ensure(x,y)]);
+  const theory = memory.ensure(U,U), env = memory.ensure(C,theory), admission = memory.ensure(theory,rule);
+  const truth = memory.ensure(O,wrap(syntaxTag,carrier));
+  const k = defineContext(memory,env,truth), edge = memory.ensure(env,k);
+  const initial = aset([env,admission,truth,k,edge]);
+  same(memory.find(syntaxTag,carrier),undefined,"pair absent before Γ");
+  const reacted = gammaStructuralAset(memory,initial);
+  same(reacted.rawRuleMatches,1,"one ordinary rule");
+  const formed = memory.find(syntaxTag,carrier);
+  assert(formed !== undefined,"Γ formed pair");
+  setSame(currentTruths(memory,reacted.after).map(t => memory.poles(t).end),[formed],
+    "Γ produced pair as ordinary image");
+  const reject = (reason: string, action: () => unknown) => {
+    try { action(); } catch (e) {
+      if (e instanceof Error && e.message === reason) return;
+      throw e;
+    }
+    throw new Error("accepted " + reason);
+  };
+  reject("invalid-source",() => doc.run());
+  reject("invalid-source",() => empty.run());
+  reject("invalid-source",() => freezeSource(doc.sourceAset));
+  reject("invalid-source",() => freezeSource(empty.sourceAset));
+  checkSelected();
+
+  // Malformed source controls use fresh ordinary Link carriers and the real
+  // grammar. No change to syntax validation. In particular, a real occurrence
+  // of a different (well-formed) document remains disallowed as a carrier.
+  const read = (root: LinkHandle) => readSyntaxAsetWithNativeGrammar(memory,
+    {R,O,C,L,U},grammar,root);
+  const field = (role: LinkHandle, prior: LinkHandle, v: LinkHandle) =>
+    memory.ensure(role,memory.ensure(prior,v));
+  const occurrence = (kind: LinkHandle, prior: LinkHandle, fs: LinkHandle) =>
+    memory.ensure(kind,memory.ensure(prior,fs));
+  const sourceRoot = (o: LinkHandle) => memory.ensure(syntaxTag,o);
+  const bare = (v: LinkHandle) => occurrence(forms.bareForm,R,field(forms.bareValueRole,R,v));
+  const block = (prior: LinkHandle, children: readonly LinkHandle[]) =>
+    occurrence(forms.blockForm,prior,children.reduce((f,v)=>field(forms.itemRole,f,v),R));
+  const binding = (prior: LinkHandle, name: LinkHandle, value: LinkHandle) =>
+    occurrence(forms.bindingForm,prior,field(forms.bindingValueRole,
+      field(forms.bindingNameRole,R,name),value));
+
+  const owned = bare(U), owner = sourceRoot(block(owned,[owned]));
+  same(read(owner).occurrences.length,2,"genuine foreign syntax owner");
+  freezeSource(owner).open().syntax();
+  const foreignAlias = binding(R,owned,L);
+  const foreignAliasRoot = sourceRoot(block(foreignAlias,[foreignAlias]));
+  reject("invalid-carrier-target",()=>read(foreignAliasRoot));
+  reject("invalid-source",()=>freezeSource(foreignAliasRoot));
+  const repeated = bare(L), internalAlias = binding(repeated,repeated,U);
+  const internalAliasRoot = sourceRoot(block(internalAlias,[repeated,internalAlias]));
+  reject("invalid-carrier-target",()=>read(internalAliasRoot));
+  reject("invalid-source",()=>freezeSource(internalAliasRoot));
+  const foreignChild = sourceRoot(block(R,[owned]));
+  reject("invalid-child-occurrence",()=>read(foreignChild));
+  reject("invalid-source",()=>freezeSource(foreignChild));
+  const brokenChain = sourceRoot(block(L,[]));
+  reject("unknown-kind",()=>read(brokenChain));
+  reject("invalid-source",()=>freezeSource(brokenChain));
+  checkSelected();
+  console.log("MTS_R16_B12_SNAPSHOT=PASS_SCOPED NOISE="+noise+
+    " COMPLETE_CARRIER_REPLAY=PASS GAMMA_FORMATION=PASS LIVE_READ=INVALID_SOURCE"+
+    " POST_SELECTION=STABLE NEW_SELECTION=REJECTED EMPTY_ERROR_DISTINCT=PASS"+
+    " FOREIGN_CARRIER=REJECTED INTERNAL_CARRIER=REJECTED FOREIGN_CHILD=REJECTED"+
+    " BROKEN_CHAIN=REJECTED SELECTION_AUTHORITY=EXTERNAL");
+}
+snapshotChecks(0);
+snapshotChecks(37);
+
 
 poleChecks(0);
 poleChecks(37);
