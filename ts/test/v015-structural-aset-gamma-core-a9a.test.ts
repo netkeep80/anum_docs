@@ -1813,8 +1813,69 @@ function foundationCertificates(noise: number): void {
 foundationCertificates(0);
 foundationCertificates(37);
 
-
-
+// #1912. For S(x) with S(x) = p(S(x),x), W = p(S(x),y) is
+// start-self exactly when x=y. This tests that observation in the
+// accepted Memory, separately from any claim about Foundation alone.
+function differenceProbe(noise: number): void {
+  const {memory, basis: {R,O,C,L,U}, compile, key} = poleFixture(noise);
+  const domain = ["R","O","C","L","U"], values = [R,O,C,L,U];
+  const qs: PoleInput[] = [];
+  const eq: LinkHandle[] = [], neq: LinkHandle[] = [];
+  function add(a: string, b: string, x: LinkHandle, y: LinkHandle): void {
+    const id = "Trial" + qs.length;
+    qs.push({port:"Make", values:[a,b,":"+id]});
+    (x===y ? eq : neq).push(key(id));
+  }
+  domain.forEach((a,i)=>domain.forEach((b,j)=>add(a,b,values[i]!,values[j]!)));
+  const deep = (x: LinkHandle) => memory.ensure(L,memory.ensure(C,x));
+  add("L->(C->L)","L->(C->L)",deep(L),deep(L));
+  add("L->(C->L)","L->(C->U)",deep(L),deep(U));
+  add("R","O♀",R,memory.ensureEndSelfClosed(O)); // W is END, not a regular pair
+  add("O->R","O",memory.ensure(O,R),O); // equal after formation
+  const byRole = new PoleProgram(), byDiff = new PoleProgram();
+  const ask = (a: string,b: string) => packet("Make",[a,b,"vK"]);
+  const hit = frame("Hit","vK");
+  byRole.rule(ask("vX","vX"),hit);
+  byDiff.rule(ask("vX","vY"),byDiff.distinct("vX","vY",hit));
+  const inspect = (z: string) => packet("Inspect",[z,"vK"]);
+  function probe(term: string, side: "start" | "end") {
+    const p = new PoleProgram();
+    p.rule(ask("vX","vY"),inspect(term));
+    // The four existing shapes are R, START, END and PAIR, in that order.
+    for (const [i,shape] of shapes("vB","vE").entries()) {
+      const self = i===0 || i===(side==="start" ? 1 : 2);
+      p.rule(inspect(shape.term),frame("Hit",frame(self?"L":"U","vK")));
+    }
+    return p;
+  }
+  const byProbe = probe("(♂vX->vY)","start");
+  const emit = (tag: LinkHandle,z: LinkHandle) =>
+    memory.ensure(memory.ensureEndSelfClosed(tag),memory.ensureStartSelfClosed(z));
+  const e=compile(byRole,qs), d=compile(byDiff,qs), w=compile(byProbe,qs);
+  same(eq.length,7,"equal trials");
+  same(neq.length,22,"distinct trials");
+  setSame(e.run(),eq,"repeated role");
+  setSame(d.run(),neq,"recursive difference");
+  const expected = [...eq.map(z=>emit(L,z)),...neq.map(z=>emit(U,z))];
+  setSame(w.run(),expected,"positive answers for both cases");
+  setSame(compile(probe("(vY->vX♀)","end"),qs).run(),expected,"mirror");
+  const bare = compile(probe("(vX->vY)","start"),qs).run();
+  same(bare.size,qs.length,"one answer per unwrapped trial");
+  same(expected.filter(x=>!bare.has(x)).length,7,"removing the self closure changes seven answers");
+  setSame(w.run(false),[],"no conclusion without admission");
+  let unknown=false;
+  try { w.run(true,1); } catch (e) {
+    if (e instanceof Error && e.message==="inconclusive: reaction budget exhausted") unknown=true;
+    else throw e;
+  }
+  assert(unknown,"truncated execution is inconclusive");
+  console.log("MTS_R16_DIFFERENCE=PASS_SCOPED NOISE="+noise+" TRIALS="+qs.length+
+    " EQUAL="+eq.length+" DISTINCT="+neq.length+" ROLE_RULES="+byRole.admissions.length+
+    " DIFF_RULES="+byDiff.admissions.length+" PROBE_RULES="+byProbe.admissions.length+
+    " MIRROR=PASS UNWRAPPED_ERRORS=7 NO_ADMISSION=EMPTY BUDGET=UNKNOWN");
+}
+differenceProbe(0);
+differenceProbe(37);
 
 poleChecks(0);
 poleChecks(37);
