@@ -987,12 +987,10 @@ function poleFixture(noise: number) {
   const key = (name: string) => materializeV015ContextualNamePath(memory, basis, basis.R,
     [materializeV012StringAnum(memory, basis, enc.encode(name)).anumLink], true);
 
-  function compile(program: PoleProgram, inputs: readonly PoleInput[]) {
-    const src: PoleSource = { ...program.source, Selected: inputs.map(item => packet(item.port, item.values)),
-      Allowed: program.admissions, Marker: "Hit♀", Question: "U->L" };
-    const text = "{" + (program.empty ? "A:{}," : "") + Object.entries(src).map(([k, v]) =>
+  function source(src: PoleSource, empty = false) {
+    const text = "{" + (empty ? "A:{}," : "") + Object.entries(src).map(([k, v]) =>
       k + ":" + (typeof v === "string" ? v : "[" + v.join(",") + "]")).join(",") + "}";
-    const json = JSON.stringify(program.empty ? {A:{}, ...src} : src);
+    const json = JSON.stringify(empty ? {A:{}, ...src} : src);
     const f = compileV015DirectFormalSourceAnet(memory, basis, grammar, profile, enc.encode(text));
     const j = compileV015DirectJsonSourceAnet(memory, basis, grammar, profile, enc.encode(json));
     same(f.sourceAset, j.sourceAset, "one source ANet");
@@ -1005,50 +1003,91 @@ function poleFixture(noise: number) {
       same(hits.length, 1, "selected binding " + name);
       return hits[0]!.value;
     };
-    const selected = readExactSequence(memory, get("Selected")).values;
-    const allowed = readExactSequence(memory, get("Allowed")).values;
-    const env = memory.ensure(basis.C, get("T"));
-    const question = get("Question"), marker = get("Marker");
-
-    function run(admit = true, fuel = 32, firstMatches?: number): Set<LinkHandle> {
-      // Revalidate the source at the boundary, including the known B12
-      // carrier/tag collision. Never manufacture an empty answer on failure.
-      read();
-      const members = new Set<LinkHandle>([env, ...(admit ? allowed : [])]);
-      for (const input of selected) {
-        const truth = memory.ensure(question, input);
-        const context = defineContext(memory, env, truth);
-        members.add(truth);
-        members.add(context);
-        members.add(memory.ensure(env, context));
-      }
-      let state = aset(members);
-      same(activeMemberships(memory, state).length, new Set(selected).size, "selected inputs only");
-      for (let i = 0; i < fuel; ++i) {
-        const reaction = gammaStructuralAset(memory, state);
-        if (i === 0 && firstMatches !== undefined) {
-          same(reaction.rawRuleMatches, firstMatches, "first transition match count");
-        }
-        state = reaction.after;
-        if (!reaction.quiescent) continue;
-        const answers = new Set<LinkHandle>();
-        for (const truth of currentTruths(memory, state)) {
-          const t = memory.poles(truth);
-          same(t.start, question, "question provenance");
-          const end = memory.poles(t.end);
-          if (end.start !== marker) continue; // unmatched branches stay current
-          const payload = memory.poles(end.end);
-          same(payload.start, end.end, "answer envelope");
-          assert(payload.end !== end.end, "answer has proper START wrapper");
-          answers.add(payload.end);
-        }
-        return answers;
-      }
-      throw new Error("inconclusive: reaction budget exhausted");
-    }
-    return {get, run, text, json};
+    return {get, read, text, json, sourceAset: f.sourceAset};
   }
-  return {memory, basis, compile, syntaxTag, key};
+
+  // Inspect Γ's actual endpoint/currentness and closure evidence before
+  // projecting Hit values. A stalled Check is distinct from a closed Walk.
+  function observe(env: LinkHandle, allowed: readonly LinkHandle[], question: LinkHandle,
+      marker: LinkHandle, selected: readonly LinkHandle[], fuel = 32, firstMatches?: number) {
+    const members = new Set<LinkHandle>([env, ...allowed]);
+    for (const input of selected) {
+      const truth = memory.ensure(question, input);
+      const context = defineContext(memory, env, truth);
+      members.add(truth);
+      members.add(context);
+      members.add(memory.ensure(env, context));
+    }
+    const initial = aset(members);
+    let state = initial;
+    same(activeMemberships(memory, state).length, new Set(selected).size, "selected inputs only");
+    let closures = 0;
+    for (let i = 0; i < fuel; ++i) {
+      const reaction = gammaStructuralAset(memory, state);
+      if (i === 0 && firstMatches !== undefined) {
+        same(reaction.rawRuleMatches, firstMatches, "first transition match count");
+      }
+      closures += reaction.createdClosures;
+      state = reaction.after;
+      if (!reaction.quiescent) continue;
+      const answers = new Set<LinkHandle>(), pending = new Set<LinkHandle>();
+      for (const truth of currentTruths(memory, state)) {
+        const t = memory.poles(truth);
+        same(t.start, question, "question provenance");
+        const end = memory.poles(t.end);
+        if (end.start !== marker) {
+          pending.add(t.end);
+          continue;
+        }
+        const payload = memory.poles(end.end);
+        same(payload.start, end.end, "answer envelope");
+        assert(payload.end !== end.end, "answer has proper START wrapper");
+        answers.add(payload.end);
+      }
+      return {answers, pending, closures, initial, final: state};
+    }
+    throw new Error("inconclusive: reaction budget exhausted");
+  }
+
+  function compile(program: PoleProgram, inputs: readonly PoleInput[]) {
+    const src = source({ ...program.source, Selected: inputs.map(item => packet(item.port, item.values)),
+      Allowed: program.admissions, Marker: "Hit♀", Question: "U->L" }, program.empty);
+    const selected = readExactSequence(memory, src.get("Selected")).values;
+    const allowed = readExactSequence(memory, src.get("Allowed")).values;
+    const env = memory.ensure(basis.C, src.get("T"));
+    const question = src.get("Question"), marker = src.get("Marker");
+    function run(admit = true, fuel = 32, firstMatches?: number): Set<LinkHandle> {
+      // Current B12 boundary; preserve the read failure as a failure.
+      src.read();
+      return observe(env, admit ? allowed : [], question, marker, selected, fuel, firstMatches).answers;
+    }
+    return {...src, run};
+  }
+
+  // Trusted preparation. Entry is one ordinary Link template with a single
+  // bound occurrence. Its fixed part and the admitted Links are denoted
+  // BEFORE a separate source supplying Submitted is read.
+  function prepareClaim(program: PoleProgram, expected: string, admit = true) {
+    const launch = source({...program.source, Expected: expected, Slot: "vInput",
+      Entry: packet("Claim", ["Expected", "Slot"]), Environment: "C->T",
+      Allowed: [...program.admissions], Marker: "Hit♀", Question: "U->L"});
+    const allowed = Object.freeze([...readExactSequence(memory, launch.get("Allowed")).values]);
+    const entry = launch.get("Entry"), role = launch.get("Slot");
+    const env = launch.get("Environment"), question = launch.get("Question"), marker = launch.get("Marker");
+    function run(value: LinkHandle, fuel = 32, firstMatches?: number) {
+      // One generic substitution into the already bound template; no
+      // comparison with Expected, parsing of phases or authority from value.
+      launch.read();
+      const input = instantiateV013StructuralTemplate(memory, entry, [{role, value}]);
+      return observe(env, admit ? allowed : [], question, marker, [input], fuel, firstMatches);
+    }
+    return {run, launch, env, question, allowed, entry, role};
+  }
+
+  function submission(value: string, other: PoleSource = {}) {
+    return source({...new PoleProgram().source, ...other, Submitted: value});
+  }
+  return {memory, basis, compile, syntaxTag, key, prepareClaim, submission};
 }
 
 function poleChecks(noise: number): void {
@@ -1242,21 +1281,25 @@ function poleChecks(noise: number): void {
     " FORMAL_JSON=ONE_SOURCE MATCHER=GAMMA PAIRS=25 CONDITION_SYSTEMS=27 LOOPS=5 DISTINCT_POLES=20"+
     " SHARED_BINDINGS=PASS CLAIM=PASS SCOPE=PASS ANCHOR=PASS FINITE_ALGEBRA=PASS B12_COLLISION=REJECTED");
 }
-// #2444. The launch snapshot supplies the first field of Claim. Only the
-// second field is submitted. Matching both copies in one Rule binds one
-// valuation, including the tail of the list. No rule is generated per member.
+// #2444. One trusted launch, one untrusted value. Both source documents
+// are ordinary FORMAL/JSON. The fixture still controls selection of the
+// trusted launch; replacing that authority is a separate T10 problem.
 function scopeChecks(noise: number): void {
-  const {memory, basis: {O,C,L,U}, compile, syntaxTag, key} = poleFixture(noise);
+  const {memory, basis: {R,O,C,L,U}, compile, syntaxTag, key, prepareClaim, submission} = poleFixture(noise);
   const p = new PoleProgram();
   const slot = (k: string, h: string, i: string) => frame(k, frame(h, i));
   const first = slot("L","C","O"), second = slot("L","C","C");
   const head = (a: string, b: string) => frame(frame(first,a), frame(second,b));
   const request = (h: string, r: string, s: string) => packet("Request",[h,r,s]);
+  const check = (a: string, s: string, t: string) => packet("Check",[a,s,t]);
   const walk = (a: string, s: string) => packet("Walk",[a,s]);
   for (const [position, value] of [[first,"vA"],[second,"vB"]] as const) {
     const q = request(head("vA","vB"), position, "vS");
-    p.rule(packet("Claim",[q,q]), walk(value,"vS"));
+    p.rule(packet("Claim",[q,q]), check(value,"vS","vS"));
   }
+  // Validate the entire list natively before any Lookup can emit a Hit.
+  p.rule(check("vA","vS",frame("vX","vT")), check("vA","vS","vT"));
+  p.rule(check("vA","vS","R"), walk("vA","vS"));
   p.rule(walk("vA",frame("vX","vT")), packet("Lookup",["vX","vA"]), walk("vA","vT"));
   p.rule(walk("vA","R"));
   p.select(["v1","v2"], [], "vZ", true);
@@ -1264,45 +1307,98 @@ function scopeChecks(noise: number): void {
   const list = (...xs: string[]) => xs.reduceRight((t,x) => frame(x,t), "R");
   const h = head("O","C"), s = list("L","U","O");
   const start = request(h,first,s);
-  function trial(expected: string, submitted = expected) {
-    return compile(p,[{port:"Claim",values:[expected,submitted]}]);
-  }
-  const fixed = trial(start);
+  const fixed = prepareClaim(p,start);
+  const submit = (value: string) => submission(value).get("Submitted");
+  const good = submit(start);
+  const run = (withFuel = 32) => fixed.run(good,withFuel,1);
+  const trial = (expected: string) => prepareClaim(p,expected).run(submit(expected),32,1);
+
   const uu = memory.ensure(U,U);
   same(memory.find(O,uu),undefined,"new subject initially absent");
-  setSame(fixed.run(true,32,1),[L,O],"selected at start");
+  setSame(run().answers,[L,O],"selected at start");
   const z = memory.ensure(O,uu);
-  setSame(fixed.run(true,32,1),[L,O],"physical growth");
+  setSame(run().answers,[L,O],"physical growth");
   const wider = request(h,first,list("L","U","O","O->(U->U)"));
   const other = request(h,second,s);
-  setSame(trial(wider).run(true,32,1),[L,O,z],"explicit extension");
-  setSame(fixed.run(true,32,1),[L,O],"previous selection unchanged");
-  setSame(trial(other).run(true,32,1),[U],"second occurrence");
-  setSame(trial(request(head("O","O"),second,s)).run(true,32,1),[L,O],"same value");
-  setSame(trial(request(h,first,list("O","L","L","U"))).run(true,32,1),[L,O],"set projection");
-  setSame(trial(request(h,first,"R")).run(true,32,1),[],"accepted empty list");
-  setSame(fixed.run(false,32,0),[],"admission withheld");
+  setSame(trial(wider).answers,[L,O,z],"explicit extension");
+  setSame(run().answers,[L,O],"previous selection unchanged");
+  setSame(trial(other).answers,[U],"second occurrence");
+  setSame(trial(request(head("O","O"),second,s)).answers,[L,O],"same value");
+  setSame(trial(request(h,first,list("O","L","L","U"))).answers,[L,O],"set projection");
+  const empty = trial(request(h,first,"R"));
+  setSame(empty.answers,[],"accepted empty list");
+  same(empty.pending.size,0,"empty completed");
+  same(empty.closures,1,"empty has a Walk closure");
+  const withheld = prepareClaim(p,start,false).run(good,32,0);
+  same(withheld.answers.size,0,"admission withheld");
+  same(withheld.pending.size,1,"withheld leaves Claim current");
+  same(withheld.closures,0,"withheld not completed");
 
-  // A raw internal start really can emit Z. Under Claim it is just data.
+  // A torn tail initially produced L, before validating the entire list.
+  // Even with a trusted but malformed Expected, Γ now stops at Check.
+  const tornList = frame("L","C"), torn = request(h,first,tornList);
+  const malformed = trial(torn);
+  same(malformed.answers.size,0,"malformed list publishes no partial answer");
+  same(malformed.closures,0,"malformed list not completed");
+  setSame(malformed.pending,[submit(check("O",tornList,"C"))],"malformed Check remains current");
+  let exhausted = "";
+  try { run(1); } catch (e) { if (e instanceof Error) exhausted = e.message; }
+  same(exhausted,"inconclusive: reaction budget exhausted","budget not success");
+
+  // Raw internal starts and replacing both Claim fields are real bypasses
+  // if the caller gets to replace the trusted launch. Keep positive controls.
   const forged = ["O->(U->U)","O"];
-  setSame(compile(p,[{port:"Lookup",values:forged}]).run(),[z],"unprotected phase");
   const inner = packet("Lookup",forged);
-  for (const bad of [inner, walk("O",s), frame("Hit","O"), wider, other,
+  setSame(compile(p,[{port:"Lookup",values:forged}]).run(),[z],"unprotected phase");
+  setSame(compile(p,[{port:"Claim",values:[wider,wider]}]).run(),[L,O,z],"unprotected both fields");
+  for (const bad of [packet("Claim",[wider,wider]), inner, check("O",s,"R"),
+    walk("O",s), frame("Hit","O"), wider, other, torn,
     request(h,slot("U","C","O"),s), request(h,slot("L","O","O"),s),
     request(h,slot("L","C","U"),s), request(head("C","O"),first,s)]) {
-    setSame(trial(start,bad).run(true,32,0),[],"rejected before traversal");
+    const refused = fixed.run(submit(bad),32,0);
+    same(refused.answers.size,0,"submitted value rejected before traversal");
+    same(refused.closures,0,"rejection not completed");
+    same(refused.pending.size,1,"rejected Claim remains current");
   }
   for (const bad of [inner, request(h,slot("U","C","O"),s)]) {
-    setSame(trial(bad).run(true,32,0),[],"equal fields alone are insufficient");
+    const invalid = prepareClaim(p,bad).run(submit(bad),32,0);
+    same(invalid.answers.size,0,"equal fields alone are insufficient");
   }
-  // Existing reader still sees arbitrary outgoing SyntaxTag pairs.
+
+  // Separate source tries to supply a second current member and an admission.
+  // A syntactically valid rule under the same Theory would emit Z if admitted.
+  const hostile = new PoleProgram();
+  hostile.rule(packet("Claim",["vX","vY"]),frame("Hit","O->(U->U)"));
+  setSame(compile(hostile,[{port:"Claim",values:[start,start]}]).run(),[z],"forged admission control");
+  const data = submission(start,{...hostile.source, Allowed: hostile.admissions,
+    Expected: wider, Entry: inner, Environment: "C->T", Selected: [inner]});
+  const injected = data.get("A0");
+  assert(!fixed.allowed.includes(injected),"independent rule");
+  const fakeTruth = memory.ensure(fixed.question,readExactSequence(memory,data.get("Selected")).values[0]!);
+  const fakeContext = defineContext(memory,fixed.env,fakeTruth);
+  const fakeEdge = memory.ensure(fixed.env,fakeContext);
+  const observed = fixed.run(data.get("Submitted"),32,1);
+  setSame(observed.answers,[L,O],"other source cannot choose authority");
+  for (const member of [injected,fakeTruth,fakeContext,fakeEdge]) {
+    assert(!observed.initial.members.has(member),"physical existence is not initial admission");
+  }
+  same(activeMemberships(memory,observed.initial).length,1,"one authorized initial Context");
+  assert(observed.initial.members.has(fixed.env),"environment witness");
+  for (const admission of fixed.allowed) assert(observed.initial.members.has(admission),"fixed admissions");
+  same(memory.poles(R).start,R,"root unchanged");
+
+  // The trusted read boundary is still B12; do not silently use cached meaning.
   memory.ensure(syntaxTag,key("O"));
   let failure = "";
-  try { fixed.run(); } catch (e) { if (e instanceof Error) failure = e.message; }
+  try { run(); } catch (e) { if (e instanceof Error) failure = e.message; }
   same(failure,"invalid-source","B12 collision remains a read error");
   console.log("MTS_R16_SCOPE=PASS_SCOPED NOISE="+noise+
     " ENTRY=ONE_CLAIM RAW_INNER_START=REPRODUCED SUBMITTED_INNER=REJECTED"+
     " ADDED_OUTSIDE=STABLE EXPLICIT_EXTENSION=PASS B12=INVALID_SOURCE BOOTSTRAP=OPEN");
+  console.log("MTS_R16_LAUNCH=PASS_SCOPED NOISE="+noise+
+    " PREPARED_BEFORE_SUBMISSION=PASS RAW_BOTH_FIELDS=REPRODUCED BOTH_FIELDS=REJECTED"+
+    " EXTRA_CONTEXT=EXCLUDED EXTRA_ADMISSION=EXCLUDED TORN=STALLED_CHECK EMPTY=CLOSED"+
+    " BUDGET=INCONCLUSIVE AUTHORITY_SELECTION=EXTERNAL");
 }
 scopeChecks(0);
 scopeChecks(37);
